@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { isDemoMode } from "@/lib/supabase/config";
 import { logAudit } from "@/lib/kvkk/audit";
 import { KVKK_RESPONSE_DEADLINE_DAYS } from "@/lib/kvkk/constants";
@@ -66,7 +67,8 @@ export async function POST(req: NextRequest) {
     }
 
     const supabase = await createClient();
-    if (!supabase) {
+    const writer = createAdminClient();
+    if (!supabase || !writer) {
       return NextResponse.json(
         { error: "Supabase yapılandırılmamış" },
         { status: 500 }
@@ -78,7 +80,7 @@ export async function POST(req: NextRequest) {
       data: { user },
     } = await supabase.auth.getUser();
 
-    const { data, error } = await supabase
+    const { data, error } = await writer
       .from("kvkk_requests")
       .insert({
         user_id: user?.id || null,

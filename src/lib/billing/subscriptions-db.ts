@@ -3,6 +3,7 @@
  */
 
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { isDemoMode, DEMO_USER } from "@/lib/supabase/config";
 import { getPlan, type PlanId } from "./plans";
 import type {
@@ -218,7 +219,7 @@ export async function incrementUsage(
     );
   }
 
-  const supabase = await createClient();
+  const supabase = createAdminClient();
   if (!supabase) return 0;
 
   const { data, error } = await supabase.rpc("increment_usage", {

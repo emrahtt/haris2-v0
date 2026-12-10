@@ -18,15 +18,17 @@ interface Props {
   initialMarkdown: string;
   onChange?: (html: string, markdown: string) => void;
   onSave?: (markdown: string) => Promise<void>;
+  onBlurDraft?: (markdown:string)=>void;
   readOnly?: boolean;
 }
 
 export function TiptapEditor({
   initialMarkdown,
   onChange,
-  onSave,
+  onSave,onBlurDraft,
   readOnly = false,
 }: Props) {
+  const [error,setError]=useState("");
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
 
@@ -40,6 +42,7 @@ export function TiptapEditor({
           "prose prose-invert prose-sm max-w-none min-h-[500px] focus:outline-none px-4 py-3",
       },
     },
+    onBlur:({editor})=>{onBlurDraft?.(htmlToMarkdown(editor.getHTML()));},
     onUpdate: ({ editor }) => {
       if (onChange) {
         const html = editor.getHTML();
@@ -52,7 +55,8 @@ export function TiptapEditor({
 
   useEffect(() => {
     if (editor && initialMarkdown) {
-      editor.commands.setContent(markdownToHtml(initialMarkdown));
+      const next=markdownToHtml(initialMarkdown);
+      if(htmlToMarkdown(editor.getHTML())!==initialMarkdown) editor.commands.setContent(next,{emitUpdate:false});
     }
   }, [editor, initialMarkdown]);
 
@@ -64,8 +68,8 @@ export function TiptapEditor({
     try {
       const md = htmlToMarkdown(editor.getHTML());
       await onSave(md);
-      setSavedAt(new Date().toLocaleTimeString("tr-TR"));
-    } finally {
+      setError("");setSavedAt(new Date().toLocaleTimeString("tr-TR"));
+    } catch(e) {setError(String(e));} finally {
       setSaving(false);
     }
   };
@@ -171,6 +175,7 @@ export function TiptapEditor({
           )}
         </div>
       )}
+      {error && <p role="alert" className="text-amber-300">{error}</p>}
       <EditorContent editor={editor} />
     </div>
   );

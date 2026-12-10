@@ -14,6 +14,7 @@ import type { VaultDocument } from "@/lib/v2/state/workspace-state";
 
 interface VaultPanelProps {
   documents: VaultDocument[];
+  workspaceId?:string;
   onAddFiles?: () => void;
   onSelectDocument?: (id: string) => void;
   onDeleteDocument?: (id: string) => Promise<void> | void;
@@ -26,17 +27,17 @@ const STATUS_CONFIG: Record<
 > = {
   uploading: { label: "Yükleniyor…", color: "text-slate-400" },
   extracting: {
-    label: "🤖 AI okuyor…",
+    label: "Evrak okunuyor…",
     color: "text-sky-300",
     bgColor: "bg-sky-500/5",
   },
   classifying: {
-    label: "🧠 AI sınıflıyor…",
+    label: "Belge türü belirleniyor…",
     color: "text-violet-300",
     bgColor: "bg-violet-500/5",
   },
-  ready: { label: "✓ Hazır", color: "text-emerald-300" },
-  error: { label: "✗ Hata", color: "text-rose-300", bgColor: "bg-rose-500/5" },
+  ready: { label: "✓ Analize hazır", color: "text-emerald-300" },
+  error: { label: "İşleme tamamlanamadı", color: "text-rose-300", bgColor: "bg-rose-500/5" },
 };
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -55,7 +56,7 @@ const CATEGORY_ICONS: Record<string, string> = {
 };
 
 export function VaultPanel({
-  documents,
+  documents,workspaceId,
   onAddFiles,
   onSelectDocument,
   onDeleteDocument,
@@ -65,6 +66,15 @@ export function VaultPanel({
   const [actioningId, setActioningId] = useState<string | null>(null);
   const [fullTextId, setFullTextId] = useState<string | null>(null);
 
+  const [expandedText,setExpandedText]=useState(""),[textError,setTextError]=useState("");
+  async function fullText(doc:VaultDocument) {
+    if(!workspaceId || (doc.extractedLength ?? 0)<=(doc.extractedText?.length || 0))return doc.extractedText || "";
+    const response=await fetch("/api/v2/workspaces/"+workspaceId+"/documents?docId="+doc.id,{cache:"no-store"});
+    if(!response.ok)throw Error("Tam metin alınamadı ("+response.status+").");
+    const value=await response.text();
+    if(value.length!==Number(response.headers.get("X-Haris-Text-Length")))throw Error("Tam metin aktarımı yarıda kaldı. Yeniden deneyin.");
+    return value;
+  }
   const handleDelete = async (e: React.MouseEvent, id: string, filename: string) => {
     e.stopPropagation();
     if (!confirm(`"${filename}" silinsin mi?`)) return;
@@ -120,6 +130,7 @@ export function VaultPanel({
 
   return (
     <div className="space-y-3">
+      {textError && <p role="alert" className="text-amber-300">{textError}</p>}
       {Object.entries(grouped).map(([category, docs]) => (
         <div key={category}>
           <div className="text-xs uppercase tracking-wider text-slate-500 mb-1.5 flex items-center gap-1.5">
@@ -169,7 +180,7 @@ export function VaultPanel({
                         </div>
                       </div>
                       <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition">
-                        {doc.status === "error" && onRetryDocument && (
+                        {(doc.status === "error" || (doc.status === "uploading" && !!doc.storageReceipt) || (["extracting","classifying"].includes(doc.status) && Date.parse(doc.updatedAt||doc.uploadedAt)<Date.now()-360_000) || doc.extractionMethod === "original" || (!doc.fullTextStored && (doc.extractedLength ?? doc.extractedText?.length)===100000)) && onRetryDocument && (
                           <button
                             type="button"
                             onClick={(e) => handleRetry(e, doc.id)}
@@ -207,7 +218,11 @@ export function VaultPanel({
                       </span>
                     </div>
 
-                    {/* AI Rozeti (model kullanıldıysa) */}
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {doc.storageReceipt === "supabase" ? "Supabase’e yüklendi" : doc.storageReceipt === "demo"
+                        ? "Yerel deneme deposu" : doc.status === "uploading" ? "Depo onayı bekleniyor" : "Depo onayı kaydedilmemiş"}
+                    </p>
+                    {/* Okuma sonucu */}
                     {doc.modelUsed && (
                       <div className="mt-1 flex items-center gap-1 flex-wrap">
                         <span
@@ -218,7 +233,7 @@ export function VaultPanel({
                               : "border-slate-500/30 bg-slate-500/10 text-slate-400"
                           }`}
                         >
-                          🤖 {doc.modelUsed}
+                          Okuma · {doc.modelUsed}
                         </span>
                         {doc.extractionCost !== undefined &&
                           doc.extractionCost > 0 && (
@@ -241,7 +256,7 @@ export function VaultPanel({
                         {doc.summary}
                       </div>
                     )}
-                    {doc.status === "error" && doc.errorMessage && (
+                    {doc.errorMessage && (
                       <div className="text-xs text-rose-200/90 mt-1 line-clamp-3 leading-relaxed">
                         {doc.errorMessage}
                       </div>
@@ -270,13 +285,14 @@ export function VaultPanel({
                               </span>
                               <div className="flex items-center gap-2">
                                 <span className="text-slate-500">
-                                  {doc.extractedText.length.toLocaleString("tr-TR")} karakter
+                                  {(doc.extractedLength ?? doc.extractedText.length).toLocaleString("tr-TR")} karakter
                                 </span>
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setFullTextId(fullTextId === doc.id ? null : doc.id);
+                                    setTextError("");if(fullTextId===doc.id){setFullTextId(null);return;}
+                                    void fullText(doc).then(value=>{setExpandedText(value);setFullTextId(doc.id);}).catch(err=>setTextError(String(err)));
                                   }}
                                   className="text-[9px] px-1.5 py-0.5 rounded bg-[#C9A961]/20 hover:bg-[#C9A961]/30 text-[#C9A961]"
                                 >
@@ -286,7 +302,7 @@ export function VaultPanel({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    navigator.clipboard?.writeText(doc.extractedText ?? "");
+                                    void fullText(doc).then(value=>navigator.clipboard.writeText(value)).catch(err=>setTextError(String(err)));
                                   }}
                                   className="text-[9px] px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300"
                                   title="Tüm metni kopyala"
@@ -301,11 +317,11 @@ export function VaultPanel({
                               } overflow-y-auto whitespace-pre-wrap font-mono text-[10px] leading-relaxed`}
                             >
                               {fullTextId === doc.id
-                                ? doc.extractedText
+                                ? expandedText
                                 : doc.extractedText.slice(0, 1500) +
-                                  (doc.extractedText.length > 1500
+                                  ((doc.extractedLength ?? doc.extractedText.length) > 1500
                                     ? `\n\n[... ${(
-                                        doc.extractedText.length - 1500
+                                        (doc.extractedLength ?? doc.extractedText.length) - 1500
                                       ).toLocaleString("tr-TR")} karakter daha var, "Tüm metni göster" tıklayın]`
                                     : "")}
                             </div>

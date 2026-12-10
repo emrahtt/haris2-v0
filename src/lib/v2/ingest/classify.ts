@@ -7,7 +7,9 @@
  *   - Auto-detect prefix
  */
 
+import { recordActivity, recordReply } from "../providers/record-activity";
 import { AGENTS } from "../orchestra/agents";
+import { MODEL_REGISTRY } from "../providers";
 
 export interface ClassificationResult {
   category: string;
@@ -35,10 +37,7 @@ export async function classifyDocument(
   filename: string,
   extractedText: string
 ): Promise<ClassificationResult> {
-  const modelSpec = process.env.HARIS_QUICK_MODEL ?? "anthropic:claude-sonnet-4-6";
-  const [provider, modelId] = modelSpec.includes(":")
-    ? modelSpec.split(":")
-    : ["openai", modelSpec];
+  const {provider,modelId}=MODEL_REGISTRY.quick;
 
   if (extractedText.length < 20) {
     return mockClassify(filename, extractedText);
@@ -53,8 +52,8 @@ export async function classifyDocument(
     } else {
       return await callOpenAI(modelId, prompt);
     }
-  } catch (e) {
-    console.error("[classify] hata:", e);
+  } catch {
+    console.warn("[classify] Model sınıflandırması kullanılamadı.");
     return mockClassify(filename, extractedText);
   }
 }
@@ -123,6 +122,7 @@ async function callAnthropic(
   const jsonStr = jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : text;
 
   const parsed = JSON.parse(jsonStr);
+  recordReply("Belge sınıflandırma", data, modelId);
   return normalizeResult(parsed);
 }
 
@@ -163,8 +163,9 @@ async function callOpenAI(
   }
 
   const data = await res.json();
-  const raw = data.choices?.[0]?.message?.content ?? "{}";
+  const raw = data.choices?.[0]?.message?.content;
   const parsed = JSON.parse(raw);
+  recordReply("Belge sınıflandırma", data, modelId);
   return normalizeResult(parsed);
 }
 
@@ -192,6 +193,7 @@ function mockClassify(
   filename: string,
   text: string
 ): ClassificationResult {
+  recordActivity("Belge sınıflandırma", { model: "Dosya adı kuralları", modelSource: "local" });
   const lower = filename.toLowerCase();
   let category = "diğer";
   if (lower.includes("şikayet") || lower.includes("dava dilekçe"))

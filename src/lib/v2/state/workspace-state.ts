@@ -8,6 +8,7 @@
 
 import { Annotation } from "@langchain/langgraph";
 import type { AgentId } from "../orchestra/agents";
+import type { ModelActivity, SourceDelivery } from "../providers/model-receipt";
 import type { ConflictRecord, DeliveryGate, LegalClaim, RevisionLog } from "../orchestra/evidence-model";
 
 export type RoundNumber = 1 | 2 | 3;
@@ -18,10 +19,20 @@ export interface VaultDocument {
   mimeType: string;
   sizeBytes: number;
   uploadedAt: string;
+  updatedAt?: string;
   /** Vaka Alıcısı tarafından doldurulur */
   category?: string;
   summary?: string;
   extractedText?: string;
+  extractedLength?: number;
+  storagePath?: string;
+  storageReceipt?: "supabase" | "demo";
+  modelActivity?: ModelActivity[];
+  fullTextStored?: boolean;
+  visualPages?: number[];
+  visualFile?: boolean;
+  recommendedVisualPages?: number[];
+  warnings?: string[];
   /** OCR/sınıflama durumu */
   status: "uploading" | "extracting" | "classifying" | "ready" | "error";
   /** Hangi AI modeli kullanıldı (UI rozeti için) */
@@ -53,6 +64,7 @@ export interface AgentOutput {
 }
 
 export interface AgentMessage {
+  sourceDelivery?: SourceDelivery;
   /** Ajan-ajan veya şef-ajan iç diyalog mesajı */
   id: string;
   from: AgentId | "user";
@@ -89,6 +101,12 @@ export interface UserCheckpoint {
 }
 
 export interface UserPreferences {
+  method?: import("../ingest/options").ExtractionMethod;
+  evidenceMode?: import("../ingest/options").EvidenceMode;
+  testRun?: boolean;
+  cacheEvidence?: boolean;
+  activeRunSince?: string;
+  pendingCheckpoint?: UserCheckpoint | null;
   petitionLength: "short" | "standard" | "comprehensive";
   qualityMode: "strict" | "flexible";
   checkpointMode: "always_ask" | "ask_on_conflict" | "auto_continue";

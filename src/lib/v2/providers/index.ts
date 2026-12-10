@@ -37,26 +37,26 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
   orchestrator: {
     role: "orchestrator",
     provider: parseProvider(process.env.HARIS_ORCHESTRATOR_MODEL, "anthropic"),
-    modelId: parseModelId(process.env.HARIS_ORCHESTRATOR_MODEL, "claude-opus-5"),
-    displayName: getDisplayName(process.env.HARIS_ORCHESTRATOR_MODEL, "Claude Opus 5"),
-    contextWindow: 200_000,
-    costPer1MInput: 5,
-    costPer1MOutput: 25,
-    costPer1MCacheWrite: 6.25,
-    costPer1MCacheRead: 0.5,
+    modelId: parseModelId(process.env.HARIS_ORCHESTRATOR_MODEL, "claude-opus-5-5"),
+    displayName: getDisplayName(process.env.HARIS_ORCHESTRATOR_MODEL, "Claude Opus 5.5"),
+    contextWindow: 1_000_000,
+    costPer1MInput: 4,
+    costPer1MOutput: 20,
+    costPer1MCacheWrite: 5,
+    costPer1MCacheRead: 0.2,
     supportsCaching: true,
     supportsEffort: false,
   },
   analyzer: {
     role: "analyzer",
     provider: parseProvider(process.env.HARIS_ANALYZER_MODEL, "anthropic"),
-    modelId: parseModelId(process.env.HARIS_ANALYZER_MODEL, "claude-opus-5"),
-    displayName: getDisplayName(process.env.HARIS_ANALYZER_MODEL, "Claude Opus 5"),
-    contextWindow: 200_000,
-    costPer1MInput: 5,
-    costPer1MOutput: 25,
-    costPer1MCacheWrite: 6.25,
-    costPer1MCacheRead: 0.5,
+    modelId: parseModelId(process.env.HARIS_ANALYZER_MODEL, "claude-opus-5-5"),
+    displayName: getDisplayName(process.env.HARIS_ANALYZER_MODEL, "Claude Opus 5.5"),
+    contextWindow: 1_000_000,
+    costPer1MInput: 4,
+    costPer1MOutput: 20,
+    costPer1MCacheWrite: 5,
+    costPer1MCacheRead: 0.2,
     supportsCaching: true,
     supportsEffort: false,
   },
@@ -75,37 +75,37 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
   drafter: {
     role: "drafter",
     provider: parseProvider(process.env.HARIS_DRAFTER_MODEL, "anthropic"),
-    modelId: parseModelId(process.env.HARIS_DRAFTER_MODEL, "claude-opus-5"),
-    displayName: getDisplayName(process.env.HARIS_DRAFTER_MODEL, "Claude Opus 5"),
-    contextWindow: 200_000,
-    costPer1MInput: 5,
-    costPer1MOutput: 25,
-    costPer1MCacheWrite: 6.25,
-    costPer1MCacheRead: 0.5,
+    modelId: parseModelId(process.env.HARIS_DRAFTER_MODEL, "claude-opus-5-5"),
+    displayName: getDisplayName(process.env.HARIS_DRAFTER_MODEL, "Claude Opus 5.5"),
+    contextWindow: 1_000_000,
+    costPer1MInput: 4,
+    costPer1MOutput: 20,
+    costPer1MCacheWrite: 5,
+    costPer1MCacheRead: 0.2,
     supportsCaching: true,
     supportsEffort: false,
   },
   quick: {
     role: "quick",
     provider: parseProvider(process.env.HARIS_QUICK_MODEL, "anthropic"),
-    modelId: parseModelId(process.env.HARIS_QUICK_MODEL, "claude-sonnet-5"),
-    displayName: getDisplayName(process.env.HARIS_QUICK_MODEL, "Claude Sonnet 5"),
-    contextWindow: 200_000,
-    costPer1MInput: 3,
-    costPer1MOutput: 15,
-    costPer1MCacheWrite: 3.75,
-    costPer1MCacheRead: 0.3,
+    modelId: parseModelId(process.env.HARIS_QUICK_MODEL, "claude-sonnet-5-5"),
+    displayName: getDisplayName(process.env.HARIS_QUICK_MODEL, "Claude Sonnet 5.5"),
+    contextWindow: 1_000_000,
+    costPer1MInput: 2,
+    costPer1MOutput: 10,
+    costPer1MCacheWrite: 2.5,
+    costPer1MCacheRead: 0.1,
     supportsCaching: true,
     supportsEffort: false,
   },
   vision: {
     role: "vision",
     provider: parseProvider(process.env.HARIS_VISION_MODEL, "anthropic"),
-    modelId: parseModelId(process.env.HARIS_VISION_MODEL, "claude-opus-5"),
-    displayName: getDisplayName(process.env.HARIS_VISION_MODEL, "Claude Opus 5 Vision"),
-    contextWindow: 200_000,
-    costPer1MInput: 5,
-    costPer1MOutput: 25,
+    modelId: parseModelId(process.env.HARIS_VISION_MODEL, "claude-opus-5-5"),
+    displayName: getDisplayName(process.env.HARIS_VISION_MODEL, "Claude Opus 5.5 Vision"),
+    contextWindow: 1_000_000,
+    costPer1MInput: 4,
+    costPer1MOutput: 20,
     supportsCaching: false,
     supportsEffort: false,
   },
@@ -161,6 +161,8 @@ export function getEmbeddings(): OpenAIEmbeddings | null {
 
 function parseProvider(spec: string | undefined, def: "anthropic" | "openai"): "anthropic" | "openai" {
   if (!spec) return def;
+  if (/^claude-/.test(spec)) return "anthropic";
+  if (/^(gpt-|o[1-9])/.test(spec)) return "openai";
   const [prov] = spec.split(":");
   if (prov === "anthropic" || prov === "openai") return prov;
   return def;
@@ -169,7 +171,7 @@ function parseProvider(spec: string | undefined, def: "anthropic" | "openai"): "
 function parseModelId(spec: string | undefined, def: string): string {
   if (!spec) return def;
   const parts = spec.split(":");
-  return parts[1] ?? def;
+  return (parts.length > 1 ? parts.slice(1).join(":") : spec).trim() || def;
 }
 
 function getDisplayName(spec: string | undefined, def: string): string {
@@ -178,6 +180,8 @@ function getDisplayName(spec: string | undefined, def: string): string {
 
   // Popüler modeller için güzel isimler
   const nameMap: Record<string, string> = {
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
     "claude-opus-5": "Claude Opus 5",
     "claude-opus-4-8": "Claude Opus 4.8",
     "claude-opus-4-7": "Claude Opus 4.7",

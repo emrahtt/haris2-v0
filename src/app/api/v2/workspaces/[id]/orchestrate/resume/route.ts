@@ -1,3 +1,4 @@
+import {eventWriter} from "@/lib/v2/orchestra/event-writer";
 /**
  * POST — Checkpoint sonrası orkestraya kaldığı turdan devam.
  *
@@ -19,9 +20,9 @@ import { getCurrentUserId } from "@/lib/v2/workspace/auth";
 import {
   getWorkspace,
   listDocuments,
-  listAgentOutputs,
+  listAgentOutputs, getLatestPetition,
   saveAgentMessage,
-  updateWorkspace,
+  updateWorkspace, beginAnalysis,
 } from "@/lib/v2/workspace/db";
 import { runOrchestra, type StreamEvent } from "@/lib/v2/orchestra/engine";
 import type { AgentId } from "@/lib/v2/orchestra/agents";
@@ -63,6 +64,8 @@ export async function POST(
     });
   }
 
+  if (checkpointId && ws.preferences?.pendingCheckpoint?.id !== checkpointId) return Response.json({error:"Kontrol noktası güncel değil. Davayı yenileyin."},{status:409});
+  if (!await beginAnalysis(id,userId,ws.current_round || 1)) return Response.json({error:"Dava üzerinde bir analiz zaten çalışıyor."},{status:409});
   if (checkpointId && choice) {
     await saveAgentMessage(id, userId, {
       id: uuid(),
@@ -96,24 +99,21 @@ export async function POST(
     listAgentOutputs(id),
   ]);
 
-  // Tüm turların çıktılarını tur sırasına göre birleştir (TUR1 + TUR2 eleştirisi dahil)
-  const byAgent: Record<string, { round: number; content: string }[]> = {};
-  for (const o of outputs) {
-    if (o.content && o.round >= 1) {
-      (byAgent[o.agentId] ??= []).push({ round: o.round, content: o.content });
-    }
+  const rounds:Record<1|2, Map<AgentId,string>>={1:new Map(),2:new Map()};
+  for(const result of outputs) {
+    if(ws.preferences?.activeRunSince && result.startedAt < ws.preferences.activeRunSince) continue;
+    if(result.content && (result.round===1 || result.round===2)) rounds[result.round].set(result.agentId,result.content);
   }
-  const priorOutputs = {} as Record<AgentId, string>;
-  for (const [agentId, arr] of Object.entries(byAgent)) {
-    arr.sort((a, b) => a.round - b.round);
-    priorOutputs[agentId as AgentId] = arr.map((x) => x.content).join("\n\n");
-  }
+  const priorOutputs={} as Record<AgentId,string>;
+  for(const contents of [rounds[1],rounds[2]]) for(const [agent,text] of contents) priorOutputs[agent]=[priorOutputs[agent],text].filter(Boolean).join("\n\n");
+  let startRound:1|2|3=ws.current_round===3?3:ws.current_round===2?2:1;
+  if(checkpointId && rounds[1].size && ws.current_round===1) startRound=2;
+  if(checkpointId && ws.current_round===2) startRound=3;
+  const completedAgents={1:[...rounds[1].keys()],2:[...rounds[2].keys()]};
+  const versionOffset=(await getLatestPetition(id))?.version || 0;
 
-  const hasRound2 = outputs.some((o) => o.round === 2 && o.content);
-  const hasAnyOutput = Object.keys(priorOutputs).length > 0;
-  const startRound = !hasAnyOutput ? 1 : hasRound2 ? 3 : 2;
-
-  await updateWorkspace(id, userId, { orchestration_status: "running" });
+  await updateWorkspace(id,userId,{preferences:{...ws.preferences,pendingCheckpoint:null}});
+  const writer=eventWriter(id,userId);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -122,15 +122,9 @@ export async function POST(
       let lastRound: 1 | 2 | 3 | undefined;
       const emit = (event: StreamEvent) => {
         lastType = event.type;
-        if (event.type === "round_start") {
-          lastRound = event.round;
-          void updateWorkspace(id, userId, { current_round: event.round }).catch(
-            () => undefined
-          );
-        }
-        controller.enqueue(
-          encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
-        );
+        if (event.type === "round_start") lastRound=event.round;
+        writer.append(event);
+        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); } catch { /* Kullanıcı ayrıldığında kayıt devam eder. */ }
       };
       try {
         await runOrchestra(
@@ -142,10 +136,11 @@ export async function POST(
             caseDescription: ws.case_description,
             documents,
             resumeFromRound: startRound,
-            priorOutputs,
+            priorOutputs, completedAgents, versionOffset,
             // Kullanıcının gerçek checkpoint modunu koru: "always_ask" seçmişse
             // sonraki tur sonunda tekrar durup sorar.
             preferences: {
+              evidenceMode:ws.preferences?.evidenceMode, cacheEvidence:ws.preferences?.cacheEvidence, testRun:ws.preferences?.testRun,
               petitionLength: ws.preferences?.petitionLength ?? "standard",
               qualityMode: ws.preferences?.qualityMode ?? "strict",
               checkpointMode:
@@ -159,12 +154,14 @@ export async function POST(
           },
           emit
         );
+        await writer.finish();
         const finished = lastType === "completed";
         await updateWorkspace(id, userId, {
           orchestration_status: finished ? "completed" : "paused_for_user",
           current_round: finished ? 3 : (lastRound ?? startRound),
         });
       } catch (e) {
+        await writer.finish().catch(()=>{});
         emit({ type: "error", message: String(e) });
         await updateWorkspace(id, userId, { orchestration_status: "error" });
       } finally {

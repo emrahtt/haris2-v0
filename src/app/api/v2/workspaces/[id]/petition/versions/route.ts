@@ -36,7 +36,8 @@ export async function POST(
   if (!ws) return NextResponse.json({ error: "Workspace yok" }, { status: 404 });
 
   const body = await req.json().catch(() => ({}));
-  const { markdown } = body as { markdown?: string };
+  const { markdown,baseVersion } = body as { markdown?: string; baseVersion?:number };
+  if(ws.orchestration_status==="running") return NextResponse.json({error:"Analiz tamamlanınca taslağı kaydedin."},{status:409});
   if (!markdown || markdown.length < 10) {
     return NextResponse.json(
       { error: "Markdown içerik boş veya çok kısa" },
@@ -47,11 +48,12 @@ export async function POST(
   const latest = await getLatestPetition(id);
   const nextVersion = (latest?.version ?? 0) + 1;
 
-  await savePetitionVersion(id, userId, {
+  if(baseVersion!==undefined && baseVersion!==(latest?.version||0)) return NextResponse.json({error:"Dilekçenin yeni bir sürümü var. Taslağınız bu tarayıcıda saklandı."},{status:409});
+  try { await savePetitionVersion(id, userId, {
     versionNumber: nextVersion,
     contentMarkdown: markdown,
     createdByAgent: "user",
-  });
+  }); } catch { return NextResponse.json({error:"Sürüm kaydedilemedi. Güncel dava kaydını kontrol edin."},{status:409}); }
 
   return NextResponse.json({ ok: true, version: nextVersion });
 }

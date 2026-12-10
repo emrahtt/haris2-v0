@@ -1,3 +1,7 @@
+import {buildSourcePacket,evidenceInstructions,type SourcePacket} from "@/lib/v2/orchestra/source-packet";
+import { withModelActivity } from "@/lib/v2/providers/record-activity";
+import type { ModelActivity } from "@/lib/v2/providers/model-receipt";
+import {callEvidenceModel} from "@/lib/v2/providers/evidence-call";
 /**
  * POST /api/v2/workspaces/[id]/chat
  *
@@ -46,12 +50,6 @@ import type { AnthropicMessage } from "@/lib/v2/providers/anthropic-client";
 export const runtime = "nodejs";
 export const maxDuration = 180;
 
-// Faz 13.5: 50 mesaj tam hafızada tutulur (öncesi rolling summary)
-const _KEEP_RECENT_MESSAGES = 70;
-
-// Toplam belge metni karakter bütçesi
-const TOTAL_DOC_CHAR_BUDGET = 120_000; // Fable 5 1M context, cache indirimli
-
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -93,6 +91,7 @@ export async function POST(
   });
 
   // Context çekimi (paralel) — Faz 13.6: RAG retrieve de dahil
+  const activity: ModelActivity[] = [];
   const [documents, agentOutputs, allMessages, matterMemory, scratchpad, ragResult] =
     await Promise.all([
       listDocuments(id),
@@ -101,14 +100,14 @@ export async function POST(
       getMatterMemory(id, userId),
       readScratchpad(id, userId),
       // RAG: kullanıcının sorusuna göre matter + global chunks
-      retrieve({
+      withModelActivity(activity, () => retrieve({
         workspaceId: id,
         query: content,
         matterK: 6,
         globalK: 4,
         minSimilarity: 0.55,
         includeGlobal: true,
-      }).catch((err) => {
+      })).catch((err) => {
         console.warn("[chat RAG hata]", err);
         return { matter: [], global: [], query: content, totalHits: 0, durationMs: 0 };
       }),
@@ -117,11 +116,7 @@ export async function POST(
   const ragBlock = formatRetrievalForPrompt(ragResult);
 
   // Rolling summary: 50 mesaj tam + öncesi özet
-  const { summary: chatSummary, recentMessages } = await prepareChatMemory(
-    id,
-    userId,
-    allMessages
-  );
+  const { summary: chatSummary, recentMessages } = await withModelActivity(activity, () => prepareChatMemory(id, userId, allMessages));
 
   // Hedef ajan
   const targetAgentId: AgentId =
@@ -148,34 +143,10 @@ export async function POST(
       d.status === "classifying"
   );
 
-  // Dinamik bütçe
-  const perDocBudget =
-    readyDocs.length > 0
-      ? Math.floor(TOTAL_DOC_CHAR_BUDGET / readyDocs.length)
-      : 0;
-
-  const documentContext = readyDocs.length
-    ? readyDocs
-        .map((d, i) => {
-          const fullText = d.extractedText ?? "";
-          const truncated =
-            fullText.length > perDocBudget
-              ? fullText.slice(0, perDocBudget) +
-                `\n\n[... belgenin devamı kesildi (${fullText.length} char → ${perDocBudget})]`
-              : fullText;
-          return `### BELGE ${i + 1}: ${d.filename}
-**Kategori:** ${d.category ?? "?"}
-**Sayfa:** ${d.pageCount ?? "?"}
-**Okuyan model:** ${d.modelUsed ?? "?"}
-**Boyut:** ${(d.sizeBytes / 1024).toFixed(0)} KB, ${fullText.length} karakter metin
-
-\`\`\`
-${truncated}
-\`\`\`
-`;
-        })
-        .join("\n\n---\n\n")
-    : "(Henüz işlenmiş belge yok)";
+  let packet: SourcePacket;
+  try { packet = await buildSourcePacket(id,userId,documents,ws.preferences); }
+  catch(e) { return NextResponse.json({error:String(e)},{status:422}); }
+  const documentContext = packet.coverage.join("\n")+"\n"+evidenceInstructions;
 
   // Hata + bekleyen belgeler bilgisi
   let docStatusInfo = "";
@@ -270,19 +241,24 @@ KURALLAR:
         role: agent.modelRole,
         cacheablePrefix,
         userMessage: content,
+        evidence:packet,
+        cacheEvidence:ws.preferences.cacheEvidence,
         conversationHistory: historyForApi,
-        maxTokens: 4000,
+        maxTokens: ws.preferences.testRun ? 900 : 4000,
         effort: modelInfo.supportsEffort ? "medium" : undefined,
       });
 
+      const receipt = { ...result.rawResponse.sourceDelivery, activity };
+      const messageId = uuid();
       // Yanıtı kaydet
       await saveAgentMessage(id, userId, {
-        id: uuid(),
+        id: messageId,
         from: targetAgentId === "orchestrator" ? "orchestrator" : targetAgentId,
         to: "user",
         round: (ws.current_round || 1) as 1 | 2 | 3,
         timestamp: new Date().toISOString(),
         content: result.content,
+        sourceDelivery: receipt,
         type: "agent_chat",
       });
 
@@ -290,6 +266,7 @@ KURALLAR:
       const citedReply = appendFootnotes(result.content, ragResult, documents);
 
       return NextResponse.json({
+        messageId, sourceDelivery: receipt,
         reply: citedReply,
         rawResponse: result.rawResponse,
         tokensUsed: {
@@ -311,7 +288,7 @@ KURALLAR:
           documentsReady: readyDocs.length,
           documentsError: errorDocs.length,
           documentsPending: pendingDocs.length,
-          totalCharsSent: cacheablePrefix.length,
+          totalCharsSent: cacheablePrefix.length + packet.text.length,
           memoryBlocks:
             matterMemory.entities.length +
             matterMemory.facts.length +
@@ -352,25 +329,25 @@ KURALLAR:
     }
 
     // OpenAI fallback (drafter için değişebilir)
-    const result = await callOpenAI(
-      modelInfo.modelId,
-      systemPrompt,
-      cacheablePrefix + "\n\n---\n\n" + content,
-      modelInfo.costPer1MInput,
-      modelInfo.costPer1MOutput
-    );
+    const questionWithHistory=[...historyForApi.map(m=>m.role+" · "+m.content),"user · "+content].join("\n\n");
+    const result = await callEvidenceModel(modelInfo,cacheablePrefix,questionWithHistory,packet,ws.preferences.testRun ? 900 : 4000);
+    await consumeAiCall(userId,1);
+    const receipt = { ...result.rawResponse.sourceDelivery, activity };
+    const messageId = uuid();
 
     await saveAgentMessage(id, userId, {
-      id: uuid(),
+      id: messageId,
       from: targetAgentId === "orchestrator" ? "orchestrator" : targetAgentId,
       to: "user",
       round: (ws.current_round || 1) as 1 | 2 | 3,
       timestamp: new Date().toISOString(),
       content: result.content,
+        sourceDelivery: receipt,
       type: "agent_chat",
     });
 
     return NextResponse.json({
+      messageId, sourceDelivery: receipt,
       reply: appendFootnotes(result.content, ragResult, documents),
       rawResponse: result.rawResponse,
       tokensUsed: result.tokensUsed,
@@ -378,14 +355,14 @@ KURALLAR:
       agent: {
         id: targetAgentId,
         displayName: agent.displayName,
-        model: modelInfo.displayName,
+        model: receipt.model,
       },
       contextStats: {
         documentsTotal: documents.length,
         documentsReady: readyDocs.length,
         documentsError: errorDocs.length,
         documentsPending: pendingDocs.length,
-        totalCharsSent: cacheablePrefix.length,
+        totalCharsSent: cacheablePrefix.length + packet.text.length,
       },
       citations: {
         matter: ragResult.matter.map((h) => ({
@@ -455,62 +432,6 @@ KURALLAR:
 }
 
 // ─────────────────────────────────────────────────────────
-// OpenAI fallback (drafter/embedding vs. için)
-// ─────────────────────────────────────────────────────────
-
-async function callOpenAI(
-  model: string,
-  system: string,
-  user: string,
-  costIn: number,
-  costOut: number
-) {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    return {
-      content: "[Demo yanıt — OPENAI_API_KEY eksik]",
-      tokensUsed: { input: 100, output: 80 },
-      cost: 0,
-      rawResponse: { mock: true },
-    };
-  }
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      ...(model.startsWith("gpt-5") ||
-      model.startsWith("o1") ||
-      model.startsWith("o3")
-        ? {}
-        : { temperature: 0.4 }),
-      ...(model.startsWith("gpt-5") ||
-      model.startsWith("o1") ||
-      model.startsWith("o3")
-        ? { max_completion_tokens: 4000 }
-        : { max_tokens: 4000 }),
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
-  });
-  if (!res.ok) throw new Error(`OpenAI ${res.status}: ${await res.text()}`);
-  const data = await res.json();
-  const content = data.choices?.[0]?.message?.content ?? "";
-  const ti = data.usage?.prompt_tokens ?? 0;
-  const to = data.usage?.completion_tokens ?? 0;
-  return {
-    content,
-    tokensUsed: { input: ti, output: to },
-    cost: (ti * costIn + to * costOut) / 1_000_000,
-    rawResponse: data,
-  };
-}
-
 function appendFootnotes(
   reply: string,
   rag: RetrievalResult,

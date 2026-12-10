@@ -14,6 +14,19 @@ import {
   type TabularColumn,
 } from "@/lib/v2/tabular/generator";
 
+import {createClient} from "@/lib/supabase/server";
+import {assertUserCanUseAi,consumeAiCall} from "@/lib/billing/gate";
+import type {TabularReview} from "@/lib/v2/tabular/generator";
+const demoReviews=new Map<string,TabularReview>();
+export async function GET(_req:NextRequest,{params}:{params:Promise<{id:string}>}) {
+  const {id}=await params, user=await getCurrentUserId();
+  if (!await getWorkspace(id,user)) return NextResponse.json({error:"Dava bulunamadı."},{status:404});
+  const db=await createClient();
+  if(!db) return NextResponse.json({review:demoReviews.get(id)||null});
+  const {data,error}=await db.from("tabular_reviews").select("columns,rows,source_delivery").eq("workspace_id",id).eq("user_id",user).order("created_at",{ascending:false}).limit(1).maybeSingle();
+  if(error) return NextResponse.json({error:"Kayıtlı belge tablosu okunamadı."},{status:503});
+  return NextResponse.json({review:data?{columns:data.columns,rows:data.rows,deliveries:data.source_delivery}:null});
+}
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
@@ -38,8 +51,14 @@ export async function POST(
   }
 
   try {
-    const review = await generateTabularReview(documents, columns);
+    const quota=await assertUserCanUseAi(userId,documents.length);
+    if(!quota.allowed) return NextResponse.json({error:quota.reason},{status:402});
+    const review = await generateTabularReview(documents, columns, ws);
     const withConflicts = detectConflicts(review);
+    await consumeAiCall(userId,documents.length);
+    const db=await createClient();
+    if(db) await db.from("tabular_reviews").insert({workspace_id:id,user_id:userId,columns,rows:withConflicts.rows,source_delivery:withConflicts.deliveries}).throwOnError();
+    else demoReviews.set(id,withConflicts);
     return NextResponse.json({ review: withConflicts });
   } catch (e) {
     return NextResponse.json(

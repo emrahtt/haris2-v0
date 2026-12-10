@@ -11,7 +11,15 @@ import { WorkspaceNextStep } from "@/components/flow/workspace-next-step";
 import { CheckpointDialog } from "@/components/v2/workflow/checkpoint-dialog";
 import { QualityGateView } from "@/components/v2/canvas/quality-gate-view";
 import { WorkspaceSettingsPanel } from "@/components/v2/settings/workspace-settings-panel";
-import { MethodPicker, type ExtractionMethod } from "@/components/v2/vault/method-picker";
+import Link from "next/link";
+import {ReadingOptions,defaultReading,type ReadingChoice} from "@/components/v2/vault/method-picker";
+import {TestFiles} from "@/components/v2/vault/test-files";
+import {VisualSelection} from "@/components/v2/vault/visual-selection";
+import { ModelHistory } from "@/components/v2/workflow/model-history";
+import { deliveryOf, modelLabel, type SourceDelivery } from "@/lib/v2/providers/model-receipt";
+import {CaseHistory} from "@/components/v2/workflow/case-history";
+import {uploadCaseFile,jsonReply,uploadStageText} from "@/lib/v2/ingest/upload-client";
+import {ACCEPT,validateFile} from "@/lib/v2/ingest/options";
 import { TabularReviewView } from "@/components/v2/tabular/tabular-review-view";
 import { SharePanel } from "@/components/v2/sharing/share-panel";
 import { OrchestraRail } from "@/components/v2/layout/orchestra-rail";
@@ -32,6 +40,7 @@ interface ChatMessage {
   content: string;
   timestamp: string;
   rawResponse?: unknown;
+  sourceDelivery?: SourceDelivery;
   citations?: import("@/components/v2/chat/citations-view").Citations;
 }
 
@@ -59,10 +68,14 @@ export function WorkspaceClient({
   const [agentMessages, setAgentMessages] =
     useState<AgentMessage[]>(initialAgentMessages);
   const [petition, setPetition] = useState(initialPetition);
-  const [checkpoints, setCheckpoints] = useState<UserCheckpoint[]>([]);
+  const [checkpoints, setCheckpoints] = useState<UserCheckpoint[]>(initialWorkspace.preferences?.pendingCheckpoint ? [initialWorkspace.preferences.pendingCheckpoint] : []);
   const [openCheckpointId, setOpenCheckpointId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
+  const [reading,setReading]=useState<ReadingChoice>({...defaultReading,...Object.fromEntries(Object.entries(initialWorkspace.preferences||{}).filter(([k])=>k in defaultReading))});
+  const [uploadBusy,setUploadBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const pendingKeys=useRef(new WeakMap<File,string>());
+  const [retryFiles,setRetryFiles]=useState<File[]>([]);
   const [showTabular, setShowTabular] = useState(false);
   const [showShare, setShowShare] = useState(false);
   const [isOrchestrating, setIsOrchestrating] = useState(false);
@@ -88,6 +101,7 @@ export function WorkspaceClient({
               ? (m.from as AgentId)
               : undefined,
           content: m.content,
+          sourceDelivery: m.sourceDelivery,
           timestamp: new Date(m.timestamp).toLocaleTimeString("tr-TR", {
             hour: "2-digit",
             minute: "2-digit",
@@ -102,7 +116,7 @@ export function WorkspaceClient({
     const intro =
       docCount === 0
         ? "Merhaba. Henüz belge eklenmemiş. Sol Vault panelinden belge yüklediğinizde davayı inceleyip karşılayabilirim."
-        : `Merhaba. ${docCount} belge inceledim${
+        : `Merhaba. ${docCount} belge kaydedildi${
             categories.length > 0
               ? ` (${categories.slice(0, 3).join(", ")}${
                   categories.length > 3 ? "…" : ""
@@ -142,7 +156,7 @@ export function WorkspaceClient({
     } catch (e) {
       console.error("Silme hatası:", e);
       // Hata olursa geri yükle
-      const res = await fetch(`/api/v2/workspaces/${workspaceId}`);
+      const res = await fetch(`/api/v2/workspaces/${workspaceId}?view=display`);
       if (res.ok) {
         const data = await res.json();
         setDocuments(data.documents ?? []);
@@ -150,20 +164,15 @@ export function WorkspaceClient({
     }
   }, [workspaceId]);
 
-  const handleRetryDocument = useCallback(async (docId: string) => {
+  const handleRetryDocument = async (docId: string) => {
     try {
       const res = await fetch(
         `/api/v2/workspaces/${workspaceId}/documents?docId=${docId}`,
-        { method: "PATCH" }
+        { method: "PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({method:reading.method}) }
       );
-      if (res.ok) {
-        const data = await res.json();
-        alert(data.message || "Belgeyi silip tekrar yükleyin.");
-      }
-    } catch (e) {
-      console.error("Retry hatası:", e);
-    }
-  }, [workspaceId]);
+      await jsonReply(res); await refreshFiles();setNotice("Belge tekrar okundu.");
+    } catch(e){setNotice(String(e));}
+  };
 
   const handleClearHistory = useCallback(async () => {
     try {
@@ -181,58 +190,46 @@ export function WorkspaceClient({
     }
   }, [workspaceId]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    // Picker'ı aç — kullanıcı yöntem seçsin
-    setPendingFiles(Array.from(files));
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  };
-
-  const uploadFilesWithMethod = async (
-    files: File[],
-    method: ExtractionMethod
-  ) => {
-    setPendingFiles(null);
-    // Optimistic UI
-    const placeholders: VaultDocument[] = files.map((f) => ({
-      id: uuid(),
-      filename: f.name,
-      mimeType: f.type || "application/octet-stream",
-      sizeBytes: f.size,
-      uploadedAt: new Date().toISOString(),
-      status: "uploading",
-    }));
-    setDocuments((prev) => [...prev, ...placeholders]);
-
-    const formData = new FormData();
-    files.forEach((f) => formData.append("files", f));
-    formData.append("extractionMethod", method);
-
+  async function saveReading(next:ReadingChoice) {
+    const response=await fetch("/api/v2/workspaces/"+workspaceId,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({preferences:next})});
+    await jsonReply(response);
+    setReading(next);setWorkspace(w=>({...w,preferences:{...w.preferences,...next}}));
+  }
+  async function refreshFiles() {
+    const data=await jsonReply(await fetch("/api/v2/workspaces/"+workspaceId+"?view=display",{cache:"no-store"}));
+    setDocuments(data.documents);
+    setOrchestraStatus(data.workspace.orchestration_status);setWorkspace(data.workspace);
+  }
+  async function uploadFiles(files:File[],test=false) {
+    setNotice("");setUploadBusy(true);
+    const remaining=[...files];
     try {
-      const res = await fetch(
-        `/api/v2/workspaces/${workspaceId}/documents`,
-        { method: "POST", body: formData }
-      );
-      if (!res.ok) throw new Error(`Upload başarısız (${res.status})`);
-      const wsRes = await fetch(`/api/v2/workspaces/${workspaceId}`);
-      if (wsRes.ok) {
-        const data = await wsRes.json();
-        setDocuments(data.documents ?? []);
+      files.forEach(validateFile);
+      const choice=test?{...reading,testRun:true}:reading;
+      if(test)await saveReading(choice);
+      for(const f of files){
+        let key=pendingKeys.current.get(f);if(!key){key=uuid();pendingKeys.current.set(f,key);}
+        setNotice("Yükleniyor · "+f.name);
+        await uploadCaseFile(workspaceId, key, f, choice.method, stage => setNotice(f.name + " · " + uploadStageText[stage]));
+        remaining.shift();
       }
-    } catch (err) {
-      setDocuments((prev) =>
-        prev.map((d) =>
-          placeholders.find((p) => p.id === d.id)
-            ? { ...d, status: "error", summary: String(err) }
-            : d
-        )
-      );
+      setNotice(files.length+" belge kaydedildi.");
+    }catch(e){setNotice(String(e));}finally{
+      setRetryFiles(remaining);try{await refreshFiles();}catch(e){setNotice(String(e));}setUploadBusy(false);
     }
+  }
+  const handleFileChange = (e:React.ChangeEvent<HTMLInputElement>)=>{
+    const files=Array.from(e.target.files||[]);e.target.value="";if(files.length)void uploadFiles(files);
   };
 
   // ── Süreci başlat (Sprint 11.3) ──────────────────────────
   const startOrchestration = async () => {
+    if (uploadBusy || isOrchestrating) return;
+    if(orchestraStatus==="paused_for_user" || orchestraStatus==="error") {
+      const pending=checkpoints.find(c=>!c.resolvedAt);
+      if(pending){setOpenCheckpointId(pending.id);return;}
+      await handleCheckpointResolve(undefined,undefined);return;
+    }
     if (documents.length === 0) {
       alert("Önce belge yükleyin.");
       return;
@@ -247,12 +244,12 @@ export function WorkspaceClient({
         { method: "POST" }
       );
       if (!res.ok || !res.body) {
-        throw new Error(`Orkestra başlatılamadı (${res.status})`);
+        throw Error((await res.json().catch(()=>({}))).error || "Orkestra başlatılamadı.");
       }
       await consumeSSE(res.body);
       await refreshPetitionFromServer();
     } catch (err) {
-      console.error(err);
+      setNotice(String(err));
       setOrchestraStatus("error");
     } finally {
       setIsOrchestrating(false);
@@ -310,6 +307,10 @@ export function WorkspaceClient({
           ...w,
           current_round: event.round as RoundNumber,
         }));
+        break;
+      case "agent_error":
+        setAgentOutputs(prev => prev.map(o => o.status === "running" && o.agentId === event.agentId && o.round === event.round ? { ...o, status: "error" } : o));
+        setNotice(String(event.agentId)+" · "+String(event.message));
         break;
       case "agent_start":
         setAgentOutputs((prev) => [
@@ -423,8 +424,8 @@ export function WorkspaceClient({
 
   // ── Checkpoint çözümleme ────────────────────────────────
   const handleCheckpointResolve = async (
-    checkpointId: string,
-    choice: string
+    checkpointId?: string,
+    choice?: string
   ) => {
     setCheckpoints((prev) =>
       prev.map((c) =>
@@ -445,18 +446,21 @@ export function WorkspaceClient({
           body: JSON.stringify({ checkpointId, choice }),
         }
       );
+      if (!res.ok) await jsonReply(res);
       if (res.body) await consumeSSE(res.body);
       await refreshPetitionFromServer();
-    } finally {
+    } catch(e){setNotice(String(e));setOrchestraStatus("error");} finally {
       setIsOrchestrating(false);
     }
   };
 
   const refreshPetitionFromServer = async () => {
     try {
-      const res = await fetch(`/api/v2/workspaces/${workspaceId}`);
-      if (!res.ok) return;
-      const data = await res.json();
+      const res = await fetch(`/api/v2/workspaces/${workspaceId}?view=display`);
+      const data = await jsonReply(res);
+      setWorkspace(data.workspace);setOrchestraStatus(data.workspace.orchestration_status);
+      setAgentOutputs(data.agentOutputs);setAgentMessages(data.agentMessages);
+      setCheckpoints(data.workspace.preferences?.pendingCheckpoint?[data.workspace.preferences.pendingCheckpoint]:[]);
       if (data.petition?.markdown) {
         console.log(
           `[CANVAS] sunucudan dilekçe yüklendi v${data.petition.version} · ${data.petition.markdown.length} chars`
@@ -464,7 +468,7 @@ export function WorkspaceClient({
         setPetition(data.petition);
       }
     } catch (e) {
-      console.warn("[CANVAS] yenileme hatası", e);
+      setNotice("Son durum okunamadı. "+String(e));
     }
   };
 
@@ -541,6 +545,13 @@ export function WorkspaceClient({
       if (!res.ok) throw new Error(`Chat hata (${res.status})`);
       const data = await res.json();
       const targetAgent = (mentionedAgents[0] ?? null) as AgentId | null;
+      if (data.sourceDelivery) {
+        setAgentMessages(prev => [...prev, {
+          id: data.messageId, from: targetAgent || "orchestrator", to: "user",
+          round: (workspace.current_round || 1) as RoundNumber, timestamp: new Date().toISOString(),
+          content: data.reply, type: "agent_chat", sourceDelivery: data.sourceDelivery,
+        }]);
+      }
       // Memory panel refresh trigger (AI yeni bilgi eklemiş olabilir)
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("haris:memory-refresh"));
@@ -556,6 +567,7 @@ export function WorkspaceClient({
             hour: "2-digit",
             minute: "2-digit",
           }),
+          sourceDelivery: data.sourceDelivery,
           rawResponse: data.rawResponse,
           citations: data.citations,
         },
@@ -587,11 +599,12 @@ export function WorkspaceClient({
       alert(`${agent.emoji} ${agent.displayName}\nHenüz çalışmadı.`);
       return;
     }
+    const receipt = deliveryOf(output.rawResponse);
     const ham = output.rawResponse
       ? `\n\n🔍 HAM YANIT:\n${JSON.stringify(output.rawResponse, null, 2).slice(0, 600)}`
       : "";
     alert(
-      `${agent.emoji} ${agent.displayName}\nModel: ${agent.modelRole}\nDurum: ${output.status}\nToken: ${
+      `${agent.emoji} ${agent.displayName}\nModel: ${receipt ? modelLabel(receipt) : "Henüz model kaydı yok"}\nDurum: ${output.status}\nToken: ${
         output.tokensUsed?.input ?? 0
       } in / ${output.tokensUsed?.output ?? 0} out\nMaliyet: $${
         output.cost?.toFixed(4) ?? "0"
@@ -653,7 +666,7 @@ export function WorkspaceClient({
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".pdf,.docx,.doc,.txt,.md,.udf,image/*"
+        accept={ACCEPT} disabled={uploadBusy||isOrchestrating}
         onChange={handleFileChange}
         className="hidden"
       />
@@ -723,9 +736,24 @@ export function WorkspaceClient({
         />
       </div>
 
+      <section className="border-b border-white/10 px-5 py-2">
+        <div className="flex gap-5 items-center"><Link href="/v2/workspaces/new" className="font-semibold text-[#E1C887]">+ Yeni dava aç</Link>
+        {orchestraStatus==="paused_for_user" && !checkpoints.some(c=>!c.resolvedAt) && <button onClick={()=>handleCheckpointResolve("","Devam")}>Kayıtlı turdan devam et</button>}</div>
+        <details className="mt-2"><summary className="cursor-pointer font-medium text-sm">Belge okuma · Modeller, görseller ve deneme</summary>
+          <div className="max-h-[50vh] overflow-auto py-3 space-y-3">
+            <ReadingOptions value={reading} disabled={uploadBusy||isOrchestrating} onChange={async next=>{setUploadBusy(true);try{await saveReading(next);}catch(e){setNotice(String(e));}finally{setUploadBusy(false);}}}/>
+            {reading.evidenceMode==="visuals" && documents.map(doc=><VisualSelection key={doc.id} caseId={workspaceId} doc={doc} onSave={d=>setDocuments(rows=>rows.map(r=>r.id===d.id?d:r))}/>)}
+            <button disabled={uploadBusy||isOrchestrating} className="underline" onClick={handleAddFiles}>Dosya ekle · en fazla 50 MiB/dosya</button>
+            <TestFiles scope={workspace.user_id+"/"+workspaceId} disabled={uploadBusy||isOrchestrating} onUse={f=>uploadFiles(f,true)}/>
+          </div></details>
+        {notice && <p role="status" className="text-amber-200 text-sm">{notice}</p>}
+        {retryFiles.length>0 && <button disabled={uploadBusy} onClick={()=>uploadFiles(retryFiles)}>Kalan dosyaları yeniden dene ({retryFiles.length})</button>}
+        <ModelHistory documents={documents} outputs={agentOutputs} messages={agentMessages} />
+      </section>
+      <CaseHistory id={workspaceId} busy={uploadBusy||isOrchestrating}/>
       <ThreePanelLayout
         vault={
-          <VaultPanel
+          <VaultPanel workspaceId={workspaceId}
             documents={documents}
             onAddFiles={handleAddFiles}
             onDeleteDocument={handleDeleteDocument}
@@ -750,6 +778,7 @@ export function WorkspaceClient({
           ) : (
             <PetitionCanvas
               workspaceId={workspaceId}
+              onSaved={(version,markdown)=>setPetition({version,markdown})}
               markdown={petition?.markdown}
               version={petition?.version}
               isGenerating={
@@ -793,28 +822,14 @@ export function WorkspaceClient({
             esasNo: workspace.preferences?.esasNo ?? "",
           }}
           onSave={async (newPrefs) => {
-            await fetch(`/api/v2/workspaces/${workspaceId}`, {
+            await jsonReply(await fetch(`/api/v2/workspaces/${workspaceId}`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ preferences: newPrefs }),
-            });
-            setWorkspace((w) => ({ ...w, preferences: newPrefs }));
+            }));
+            setWorkspace((w) => ({ ...w, preferences: {...w.preferences,...newPrefs} }));
           }}
           onClose={() => setShowSettings(false)}
-        />
-      )}
-
-      {/* OCR Method Picker */}
-      {pendingFiles && pendingFiles.length > 0 && (
-        <MethodPicker
-          files={pendingFiles}
-          defaultMethod={
-            (typeof window !== "undefined" &&
-              (localStorage.getItem("haris_default_ocr_method") as ExtractionMethod)) ||
-            "auto"
-          }
-          onConfirm={(method) => uploadFilesWithMethod(pendingFiles, method)}
-          onCancel={() => setPendingFiles(null)}
         />
       )}
 

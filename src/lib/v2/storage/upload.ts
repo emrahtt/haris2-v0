@@ -11,7 +11,27 @@
 import { createClient } from "@/lib/supabase/server";
 import { isDemoMode } from "@/lib/supabase/config";
 
-const BUCKET = "workspace-documents";
+export const BUCKET = "workspace-documents";
+
+const demoFiles = new Map<string, Buffer>();
+
+export function documentPath(userId: string, workspaceId: string, docId: string, filename: string) {
+  return [userId, workspaceId, docId + "_" + filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100)].join("/");
+}
+
+export async function readOriginal(userId: string, path: string): Promise<Buffer> {
+  if (!path.startsWith(userId + "/") || path.split("/").length !== 3 || path.includes(".."+"/")) throw Error("Bu asıl evraka erişilemiyor.");
+  if (isDemoMode) {
+    const file = demoFiles.get(path);
+    if (file) return file;
+    throw Error("Örneğin aslı bellekte yok. Dosyayı yeniden ekleyin.");
+  }
+  const db = await createClient();
+  if (!db) throw Error("Dosya deposuna bağlanılamadı.");
+  const { data, error } = await db.storage.from(BUCKET).download(path);
+  if (error || !data) throw Error("Asıl dosya depodan alınamadı. Belgeyi yeniden yükleyin.");
+  return Buffer.from(await data.arrayBuffer());
+}
 
 export interface UploadResult {
   storagePath?: string;
@@ -27,10 +47,10 @@ export async function uploadDocumentToStorage(
   buffer: Buffer,
   mimeType: string
 ): Promise<UploadResult> {
-  if (isDemoMode || userId === "demo-user-haris-2026") {
-    return {
-      storagePath: `demo://${workspaceId}/${docId}_${filename}`,
-    };
+  const storagePath = documentPath(userId, workspaceId, docId, filename);
+  if (isDemoMode) {
+    demoFiles.set(storagePath, buffer);
+    return { storagePath };
   }
 
   const supabase = await createClient();
@@ -38,10 +58,6 @@ export async function uploadDocumentToStorage(
     return { error: "Supabase client alınamadı" };
   }
 
-  const safeFilename = filename
-    .replace(/[^a-zA-Z0-9._-]/g, "_")
-    .slice(0, 100);
-  const storagePath = `${userId}/${workspaceId}/${docId}_${safeFilename}`;
 
   try {
     const { error: uploadError } = await supabase.storage

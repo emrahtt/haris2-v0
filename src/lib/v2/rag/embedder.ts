@@ -6,6 +6,8 @@
  * 1536-dim (truncated) — pgvector default schema ile uyumlu.
  */
 
+import { recordReply } from "../providers/record-activity";
+
 const OPENAI_EMBEDDING_URL = "https://api.openai.com/v1/embeddings";
 const MAX_BATCH_SIZE = 100;
 const EMBEDDING_DIMENSIONS = 1536; // text-embedding-3-large truncated
@@ -46,7 +48,8 @@ async function sleep(ms: number): Promise<void> {
 async function embedBatch(
   texts: string[],
   apiKey: string,
-  model: string
+  model: string,
+  operation: string,
 ): Promise<{ embeddings: number[][]; tokensUsed: number }> {
   let lastError: unknown = null;
 
@@ -86,6 +89,7 @@ async function embedBatch(
 
       // Sıralı dönüş — index'e göre garanti et
       const sorted = data.data.slice().sort((a, b) => a.index - b.index);
+      if (sorted.length) recordReply(operation, data, model);
       return {
         embeddings: sorted.map((d) => d.embedding),
         tokensUsed: data.usage.total_tokens,
@@ -108,7 +112,7 @@ async function embedBatch(
 /**
  * Ana embed fonksiyonu — n adet metni embed eder, batch'lere böler.
  */
-export async function embedTexts(texts: string[]): Promise<EmbedResult> {
+export async function embedTexts(texts: string[], operation = "Belgeyi arama dizinine ekleme"): Promise<EmbedResult> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
     throw new Error(
@@ -134,7 +138,7 @@ export async function embedTexts(texts: string[]): Promise<EmbedResult> {
 
   for (let i = 0; i < texts.length; i += MAX_BATCH_SIZE) {
     const batch = texts.slice(i, i + MAX_BATCH_SIZE);
-    const result = await embedBatch(batch, apiKey, model);
+    const result = await embedBatch(batch, apiKey, model, operation);
     allEmbeddings.push(...result.embeddings);
     totalTokens += result.tokensUsed;
   }
@@ -154,6 +158,6 @@ export async function embedTexts(texts: string[]): Promise<EmbedResult> {
  * Tek metin embed (chat query için)
  */
 export async function embedQuery(text: string): Promise<number[]> {
-  const result = await embedTexts([text.trim()]);
+  const result = await embedTexts([text.trim()], "Kaynak arama");
   return result.embeddings[0];
 }

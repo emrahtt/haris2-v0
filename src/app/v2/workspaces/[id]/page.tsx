@@ -12,6 +12,7 @@ import {
   listAgentMessages,
   getLatestPetition,
 } from "@/lib/v2/workspace/db";
+import {documentPreview} from "@/lib/v2/ingest/options";
 import { WorkspaceClient } from "./workspace-client";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +39,7 @@ export default async function WorkspacePage({
     <WorkspaceClient
       workspaceId={id}
       initialWorkspace={ws}
-      initialDocuments={documents}
+      initialDocuments={documents.map(documentPreview)}
       initialAgentOutputs={agentOutputs}
       initialAgentMessages={agentMessages}
       initialPetition={petition}

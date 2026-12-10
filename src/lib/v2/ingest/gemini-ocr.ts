@@ -50,7 +50,7 @@ interface GeminiResponse {
     finishReason?: string;
   }>;
   promptFeedback?: { blockReason?: string };
-  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
 }
 
 function geminiKey(): string | undefined {
@@ -169,13 +169,17 @@ async function callModel(
       }
 
       const inputTokens = data.usageMetadata?.promptTokenCount ?? 0;
-      const outputTokens = data.usageMetadata?.candidatesTokenCount ?? 0;
+      const outputTokens = (data.usageMetadata?.candidatesTokenCount ?? 0)+(data.usageMetadata?.thoughtsTokenCount ?? 0);
+      const flash38=model==="gemini-3.8-flash";
+      const promotion=Date.now()<Date.UTC(2027,0,1);
+      const inputRate=flash38 ? (promotion ? 0.75 : 1.5) : 0.5;
+      const outputRate=flash38 ? (promotion ? 3.75 : 7.5) : 3;
       return {
         ok: true,
         text,
         model,
         truncated: finishReason !== "STOP",
-        cost: (inputTokens * 0.5 + outputTokens * 3) / 1_000_000,
+        cost: (inputTokens * inputRate + outputTokens * outputRate) / 1_000_000,
       };
     } catch (e) {
       lastError = `Gemini ${model}: ${errorMessage(e)}`;

@@ -54,7 +54,7 @@ export function OrchestraRail({
       ? "Çalışıyor…"
       : orchestraStatus === "completed"
         ? "Yeniden Başlat"
-        : "İşlemi Başlat";
+        : orchestraStatus==="paused_for_user" || orchestraStatus==="error" ? "Kayıtlı adımdan devam et" : "İşlemi Başlat";
 
   return (
     <div className="flex flex-col-reverse items-stretch w-11 shrink-0 border-l border-[#C9A961]/40 bg-[#07101c]">

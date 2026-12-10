@@ -5,24 +5,20 @@
  * client'a yollar. UI workspace-client.tsx tarafında consume edilir.
  */
 
-import { uuid } from "@/lib/v2/utils/uuid";
+import {eventWriter} from "@/lib/v2/orchestra/event-writer";
 import { NextRequest } from "next/server";
 import { getCurrentUserId } from "@/lib/v2/workspace/auth";
 import {
-  getWorkspace,
+  getWorkspace, beginAnalysis,
   listDocuments,
-  saveAgentOutput,
-  saveAgentMessage,
-  savePetitionVersion,
+  getLatestPetition,
   updateWorkspace,
 } from "@/lib/v2/workspace/db";
 import {
   runOrchestra,
   type StreamEvent,
 } from "@/lib/v2/orchestra/engine";
-import { AGENTS } from "@/lib/v2/orchestra/agents";
-import { MODEL_REGISTRY } from "@/lib/v2/providers";
-import { consumeAiCall, assertUserCanUseAi } from "@/lib/billing/gate";
+import { assertUserCanUseAi } from "@/lib/billing/gate";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -50,11 +46,10 @@ export async function POST(
 
   const documents = await listDocuments(id);
 
-  await updateWorkspace(id, userId, {
-    orchestration_status: "running",
-    current_round: 1,
-  });
-
+  if (!await beginAnalysis(id,userId,1)) return Response.json({error:"Dava üzerinde bir analiz zaten çalışıyor."},{status:409});
+  const versionOffset=(await getLatestPetition(id))?.version || 0;
+  await updateWorkspace(id,userId,{preferences:{...ws.preferences,activeRunSince:new Date().toISOString(),pendingCheckpoint:null}});
+  const writer=eventWriter(id,userId);
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -73,6 +68,7 @@ export async function POST(
       const emit = (event: StreamEvent) => {
         lastType = event.type;
         if (event.type === "round_start") lastRound = event.round;
+        writer.append(event);
         try {
           if (event.type === "petition_draft") {
             console.log(
@@ -83,9 +79,6 @@ export async function POST(
           }
           const line = `data: ${JSON.stringify(event)}\n\n`;
           controller.enqueue(encoder.encode(line));
-          void persistEvent(id, userId, event).catch((err) =>
-            console.error("[SSE persist]", err)
-          );
         } catch (e) {
           console.error("[SSE emit hatası]", e);
         }
@@ -105,8 +98,9 @@ export async function POST(
             ]
               .filter(Boolean)
               .join("\n"),
-            documents,
+            documents, versionOffset,
             preferences: {
+              evidenceMode:ws.preferences?.evidenceMode, cacheEvidence:ws.preferences?.cacheEvidence, testRun:ws.preferences?.testRun,
               petitionLength:
                 ws.preferences?.petitionLength ?? "standard",
               qualityMode: ws.preferences?.qualityMode ?? "strict",
@@ -119,12 +113,14 @@ export async function POST(
           },
           emit
         );
+        await writer.finish();
         const finished = lastType === "completed";
         await updateWorkspace(id, userId, {
           orchestration_status: finished ? "completed" : "paused_for_user",
           current_round: finished ? 3 : (lastRound ?? 1),
         });
       } catch (e) {
+        await writer.finish().catch(()=>{});
         emit({ type: "error", message: String(e) });
         await updateWorkspace(id, userId, {
           orchestration_status: "error",
@@ -145,82 +141,4 @@ export async function POST(
       "X-Accel-Buffering": "no",
     },
   });
-}
-
-async function persistEvent(
-  workspaceId: string,
-  userId: string,
-  event: StreamEvent
-): Promise<void> {
-  switch (event.type) {
-    case "agent_done": {
-      const agent = AGENTS[event.agentId];
-      const modelInfo = MODEL_REGISTRY[agent.modelRole];
-      await saveAgentOutput(
-        workspaceId,
-        userId,
-        {
-          agentId: event.agentId,
-          round: event.round,
-          startedAt: new Date().toISOString(),
-          finishedAt: new Date().toISOString(),
-          status: "done",
-          content: event.content,
-          tokensUsed: event.tokensUsed,
-          cost: event.cost,
-          rawResponse: event.rawResponse,
-        },
-        {
-          provider: modelInfo.provider,
-          modelId: modelInfo.modelId,
-          systemPrompt: agent.systemPrompt,
-        }
-      );
-      await consumeAiCall(userId, 1);
-      const ws = await getWorkspace(workspaceId, userId);
-      if (ws) {
-        await updateWorkspace(workspaceId, userId, {
-          total_cost_usd: Number(ws.total_cost_usd ?? 0) + (event.cost ?? 0),
-          total_tokens_input:
-            Number(ws.total_tokens_input ?? 0) + (event.tokensUsed?.input ?? 0),
-          total_tokens_output:
-            Number(ws.total_tokens_output ?? 0) + (event.tokensUsed?.output ?? 0),
-        });
-      }
-      break;
-    }
-    case "agent_message":
-      await saveAgentMessage(workspaceId, userId, {
-        id: uuid(),
-        from: event.from as "user" | "orchestrator",
-        to: event.to as "broadcast",
-        round: event.round,
-        timestamp: new Date().toISOString(),
-        content: event.content,
-        type: event.messageType,
-      });
-      break;
-    case "orchestrator_message":
-      await saveAgentMessage(workspaceId, userId, {
-        id: uuid(),
-        from: "orchestrator",
-        to: "broadcast",
-        round: 1,
-        timestamp: new Date().toISOString(),
-        content: event.content,
-        type: "synthesis",
-      });
-      break;
-    case "petition_draft":
-      await savePetitionVersion(workspaceId, userId, {
-        versionNumber: event.version,
-        contentMarkdown: event.markdown,
-        qualityReport: event.quality,
-        qualityScore:
-          (event.quality as { summary?: { kalite_skoru?: number } })?.summary
-            ?.kalite_skoru ?? undefined,
-        createdByAgent: "dilekce_editoru",
-      });
-      break;
-  }
 }

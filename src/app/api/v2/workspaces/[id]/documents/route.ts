@@ -1,219 +1,202 @@
-/**
- * POST /api/v2/workspaces/[id]/documents
- *   FormData: files[] + (opsiyonel) extractionMethod
- * DELETE /api/v2/workspaces/[id]/documents?docId=X
- * PATCH /api/v2/workspaces/[id]/documents?docId=X — retry
- */
-
-import { uuid } from "@/lib/v2/utils/uuid";
 import { NextRequest, NextResponse } from "next/server";
+import { uuid } from "@/lib/v2/utils/uuid";
 import { getCurrentUserId } from "@/lib/v2/workspace/auth";
 import {
   addDocument,
+  claimDocument,
   updateDocument,
   deleteDocument,
-  listDocuments,
+  getDocument,
   getWorkspace,
+  type WorkspaceRow,
 } from "@/lib/v2/workspace/db";
 import {
-  extractFromFile,
-  type ExtractionMethod,
-} from "@/lib/v2/ingest/extract";
-import { classifyDocument } from "@/lib/v2/ingest/classify";
-import { extractAndStoreEntities } from "@/lib/v2/memory/extractor";
-import { indexDocument, logIndexingStats } from "@/lib/v2/rag/indexer";
-import { uploadDocumentToStorage } from "@/lib/v2/storage/upload";
+  BUCKET,
+  documentPath,
+  readOriginal,
+  uploadDocumentToStorage,
+} from "@/lib/v2/storage/upload";
 import type { VaultDocument } from "@/lib/v2/state/workspace-state";
-import { assertUserCanUseAi, consumeAiCall } from "@/lib/billing/gate";
-import { incrementUsage } from "@/lib/billing/subscriptions-db";
+import {
+  validateFile,
+  fileMime,
+  METHODS,
+  parsePageSelection,
+  type ExtractionMethod,
+} from "@/lib/v2/ingest/options";
+import { processDocument } from "@/lib/v2/ingest/process-document";
+import { createClient } from "@/lib/supabase/server";
+import { assertUserCanUseAi } from "@/lib/billing/gate";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+type Params = { params: Promise<{ id: string }> };
+const reply = (error: string, status = 400) => NextResponse.json({ error }, { status });
 
-const VALID_METHODS: ExtractionMethod[] = [
-  "auto",
-  "fast",
-  "claude_vision",
-  "openai_vision",
-  "gemini_vision",
-  "best_of_3",
-];
-
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
-  const { id } = await params;
-  const userId = await getCurrentUserId();
-
-  const ws = await getWorkspace(id, userId);
-  if (!ws) {
-    return NextResponse.json({ error: "Workspace bulunamadı" }, { status: 404 });
-  }
-
-  const formData = await req.formData();
-  const files = formData.getAll("files") as File[];
-  const methodRaw = formData.get("extractionMethod") as string | null;
-  const extractionMethod: ExtractionMethod = VALID_METHODS.includes(
-    methodRaw as ExtractionMethod
-  )
-    ? (methodRaw as ExtractionMethod)
-    : "auto";
-
-  if (files.length === 0) {
-    return NextResponse.json({ error: "Dosya yok" }, { status: 400 });
-  }
-
-  const needsAi = extractionMethod !== "fast";
-  if (needsAi) {
-    const quota = await assertUserCanUseAi(userId, files.length);
-    if (!quota.allowed) {
-      return NextResponse.json({ error: quota.reason, quota }, { status: 402 });
-    }
-  }
-
-  const records: { doc: VaultDocument; buffer: Buffer }[] = [];
-  for (const file of files) {
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const doc: VaultDocument = {
-      id: uuid(),
-      filename: file.name,
-      mimeType: file.type || "application/octet-stream",
-      sizeBytes: file.size,
-      uploadedAt: new Date().toISOString(),
-      status: "extracting",
-    };
-    await addDocument(id, userId, doc);
-    records.push({ doc, buffer });
-  }
-
-  await Promise.all(
-    records.map(async ({ doc, buffer }) => {
-      try {
-        const uploadResult = await uploadDocumentToStorage(
-          userId,
-          id,
-          doc.id,
-          doc.filename,
-          buffer,
-          doc.mimeType
-        );
-        if (uploadResult.error) {
-          console.warn(`[Storage uyarı] ${doc.filename}: ${uploadResult.error}`);
-        }
-
-        await updateDocument(id, doc.id, { status: "extracting" });
-        const result = await extractFromFile(
-          doc.filename,
-          doc.mimeType,
-          buffer,
-          extractionMethod
-        );
-
-        if (result.usedAI) await consumeAiCall(userId, 1);
-        await incrementUsage("documents_uploaded", 1, userId);
-
-        if (result.incomplete || !result.text || result.text.length < 10) {
-          await updateDocument(id, doc.id, {
-            status: "error",
-            errorMessage:
-              result.userMessage || "Belgeden anlamlı metin çıkarılamadı.",
-            errorDetail: result.error,
-            extractionMethod: result.method,
-            modelUsed: result.modelUsed,
-            extractionDurationMs: result.durationMs,
-            pageCount: result.pageCount,
-          });
-          return;
-        }
-
-        await updateDocument(id, doc.id, {
-          status: "classifying",
-          extractedText: result.text.slice(0, 100_000),
-          extractionMethod: result.method,
-          modelUsed: result.modelUsed,
-          extractionCost: result.estimatedCost,
-          extractionDurationMs: result.durationMs,
-          pageCount: result.pageCount,
-        });
-
-        const cls = await classifyDocument(doc.filename, result.text);
-
-        await updateDocument(id, doc.id, {
-          status: "ready",
-          category: cls.category,
-          summary: cls.summary,
-          extractedText: result.text.slice(0, 100_000),
-          extractionMethod: result.method,
-          modelUsed: result.modelUsed,
-          extractionCost: result.estimatedCost,
-          extractionDurationMs: result.durationMs,
-          pageCount: result.pageCount,
-          errorMessage: result.userMessage,
-        });
-
-        // AUTO ENTITY EXTRACT — belgeden davacı/davalı/tutar/tarih gibi bilgileri
-        // otomatik çıkarıp matter_memory'ye yaz (hata sessiz)
-        try {
-          const extractStats = await extractAndStoreEntities(
-            id,
-            userId,
-            doc.id,
-            doc.filename,
-            result.text,
-            cls.category
-          );
-          console.log(
-            `[Auto-extract] ${doc.filename}: ${extractStats.entities} entity, ${extractStats.facts} fact eklendi`
-          );
-        } catch (extractErr) {
-          console.warn("[Auto-extract hatası]", extractErr);
-        }
-
-        // FAZ 13.6: RAG INDEXING — belge içeriğini chunk + embed edip
-        // workspace_document_chunks'a yaz. Semantic search için gerekli.
-        try {
-          const indexStats = await indexDocument({
-            workspaceId: id,
-            documentId: doc.id,
-            text: result.text,
-            metadata: {
-              filename: doc.filename,
-              category: cls.category,
-              mimeType: doc.mimeType,
-            },
-          });
-          logIndexingStats(doc.filename, indexStats);
-        } catch (indexErr) {
-          console.warn("[RAG index hatası]", indexErr);
-        }
-      } catch (e) {
-        await updateDocument(id, doc.id, {
-          status: "error",
-          errorMessage: `İşleme hatası: ${String(e).slice(0, 200)}`,
-          errorDetail: String(e),
-        });
-      }
-    })
-  );
-
-  return NextResponse.json(
-    {
-      uploaded: records.length,
-      method: extractionMethod,
-      documents: records.map((r) => ({
-        id: r.doc.id,
-        filename: r.doc.filename,
-      })),
-    },
-    { status: 201 }
+function busy(ws: WorkspaceRow) {
+  return ws.orchestration_status === "running" && Date.parse(ws.updated_at) > Date.now() - 360_000;
+}
+function stale(doc: VaultDocument) {
+  return (
+    ["classifying", "extracting"].includes(doc.status) &&
+    Date.parse(doc.updatedAt || doc.uploadedAt) < Date.now() - 360_000
   );
 }
-
-export async function DELETE(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+async function finish(
+  ws: WorkspaceRow,
+  doc: VaultDocument,
+  method: ExtractionMethod,
+  data?: Buffer,
+  reread = false,
 ) {
+  if (!METHODS.includes(method)) return reply("Okuma yöntemi geçersiz.");
+  if (doc.status === "ready" && !reread) return NextResponse.json({ id: doc.id, status: "ready" });
+  if (
+    !(reread && doc.status === "ready") &&
+    !stale(doc) &&
+    !["uploading", "error"].includes(doc.status)
+  )
+    return reply("Belge işleniyor. Durumu yenileyin.", 409);
+  if (method !== "fast" && ws.preferences?.evidenceMode !== "originals") {
+    const quota = await assertUserCanUseAi(ws.user_id, 1);
+    if (!quota.allowed) return reply(quota.reason || "Kullanım hakkı doldu.", 402);
+  }
+  const path = doc.storagePath ?? documentPath(ws.user_id, ws.id, doc.id, doc.filename);
+  if (!path.startsWith(ws.user_id + "/" + ws.id + "/"))
+    return reply("Asıl evrak bu davaya ait değil.", 409);
+  const bytes = data ?? (await readOriginal(ws.user_id, path));
+  if (bytes.length !== doc.sizeBytes) return reply("Yüklenen dosya boyutu eşleşmedi.");
+  if (!(await claimDocument(ws.id, doc.id, doc.status)))
+    return reply("Belge başka bir istekte işleniyor.", 409);
+  await processDocument(ws, doc, bytes, method);
+  return NextResponse.json({ id: doc.id, status: "ready" });
+}
+
+export async function GET(req: NextRequest, { params }: Params) {
+  const { id } = await params;
+  if (!(await getWorkspace(id, await getCurrentUserId()))) return reply("Dava bulunamadı.", 404);
+  const doc = await getDocument(id, req.nextUrl.searchParams.get("docId") || "");
+  if (!doc) return reply("Belge bulunamadı.", 404);
+  const text = doc.extractedText || "";
+  // UTF-16 vekil çiftini bölmeden uzun yanıtı akıt.
+  let offset = 0;
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= text.length) {
+        controller.close();
+        return;
+      }
+      let end = Math.min(offset + 32768, text.length);
+      if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+      controller.enqueue(encoder.encode(text.slice(offset, end)));
+      offset = end;
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "X-Haris-Text-Length": String(text.length),
+    },
+  });
+}
+
+export async function POST(req: NextRequest, { params }: Params) {
+  const { id } = await params;
+  const userId = await getCurrentUserId();
+  const ws = await getWorkspace(id, userId);
+  if (!ws) return reply("Dava bulunamadı.", 404);
+  if (busy(ws)) return reply("Analiz bitince belgeler değiştirilebilir.", 409);
+  try {
+    if (req.headers.get("content-type")?.includes("application/json")) {
+      const body = await req.json();
+      if (body.action === "prepare") {
+        validateFile({ name: body.name, size: body.size });
+        if (
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.docId)
+        )
+          return reply("Dosya kodu geçersiz.");
+        const doc: VaultDocument = {
+          id: body.docId,
+          filename: body.name,
+          mimeType: fileMime(body.name, ""),
+          sizeBytes: body.size,
+          uploadedAt: new Date().toISOString(),
+          status: "uploading",
+        };
+        const path = documentPath(userId, id, doc.id, doc.filename);
+        const db = await createClient();
+        if (!db) return reply("Dosya deposu bağlı değil.", 503);
+        const existing = await getDocument(id, doc.id);
+        if (
+          existing &&
+          (existing.filename !== doc.filename || existing.sizeBytes !== doc.sizeBytes)
+        )
+          return reply("Dosya kodu başka bir belgeye ait.", 409);
+        if (!existing) await addDocument(id, userId, { ...doc, storagePath: path });
+        if (existing?.status === "ready") return NextResponse.json({ ready: true });
+        if (
+          existing &&
+          existing.status !== "uploading" &&
+          existing.status !== "error" &&
+          !stale(existing)
+        )
+          return reply("Belge işleniyor.", 409);
+        if (existing) {
+          const info = await db.storage.from(BUCKET).info(path);
+          if (info.data) return NextResponse.json({ stored: true });
+        }
+        const { data, error } = await db.storage
+          .from(BUCKET)
+          .createSignedUploadUrl(path, { upsert: false });
+        if (error || !data) return reply("Özel dosya alanı yükleme izni vermedi.", 403);
+        return NextResponse.json({ path, token: data.token });
+      }
+      if (body.action !== "finish") return reply("İşlem geçersiz.");
+      const doc = await getDocument(id, body.docId);
+      return doc ? await finish(ws, doc, body.method ?? "auto") : reply("Belge bulunamadı.", 404);
+    }
+    // Eski istemci ve yerel deneme için form yüklemesi.
+    const form = await req.formData();
+    const files = form.getAll("files");
+    const method = String(form.get("extractionMethod") || "auto") as ExtractionMethod;
+    if (!files.length || !METHODS.includes(method)) return reply("Dosya veya okuma yöntemi eksik.");
+    const documents = [];
+    for (const file of files) {
+      if (typeof file === "string") return reply("Dosya bekleniyor.");
+      validateFile(file);
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const doc: VaultDocument = {
+        id: uuid(),
+        filename: file.name,
+        mimeType: fileMime(file.name, file.type),
+        sizeBytes: file.size,
+        status: "uploading",
+        uploadedAt: new Date().toISOString(),
+      };
+      const upload = await uploadDocumentToStorage(
+        userId,
+        id,
+        doc.id,
+        doc.filename,
+        buffer,
+        doc.mimeType,
+      );
+      if (!upload.storagePath) return reply(upload.error || "Asıl evrak kaydedilemedi.", 502);
+      doc.storagePath = upload.storagePath;
+      await addDocument(id, userId, doc);
+      const result = await finish(ws, doc, method, buffer);
+      if (!result.ok) return result;
+      documents.push({ id: doc.id, filename: doc.filename });
+    }
+    return NextResponse.json({ uploaded: documents.length, method, documents }, { status: 201 });
+  } catch (e) {
+    return reply(e instanceof Error ? e.message : "Belge yüklenemedi.", 422);
+  }
+}
+
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const userId = await getCurrentUserId();
   const docId = req.nextUrl.searchParams.get("docId");
@@ -225,6 +208,7 @@ export async function DELETE(
     return NextResponse.json({ error: "Workspace yok" }, { status: 404 });
   }
   try {
+    if (busy(ws)) return reply("Analiz bitince belgeler değiştirilebilir.", 409);
     await deleteDocument(id, docId);
     return NextResponse.json({ ok: true });
   } catch (e) {
@@ -232,29 +216,22 @@ export async function DELETE(
   }
 }
 
-export async function PATCH(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function PATCH(req: NextRequest, { params }: Params) {
   const { id } = await params;
-  const userId = await getCurrentUserId();
-  const docId = req.nextUrl.searchParams.get("docId");
-  if (!docId) {
-    return NextResponse.json({ error: "docId eksik" }, { status: 400 });
+  const ws = await getWorkspace(id, await getCurrentUserId());
+  if (!ws) return reply("Dava bulunamadı.", 404);
+  if (busy(ws)) return reply("Analiz bitince belgeler değiştirilebilir.", 409);
+  const doc = await getDocument(id, req.nextUrl.searchParams.get("docId") || "");
+  if (!doc) return reply("Belge bulunamadı.", 404);
+  try {
+    const body = await req.json().catch(() => ({}));
+    if (body.action === "visual") {
+      const pages = parsePageSelection(String(body.pages || ""), doc.pageCount || 1);
+      await updateDocument(id, doc.id, { visualPages: pages, visualFile: body.include === true });
+      return NextResponse.json({ visualPages: pages, visualFile: body.include === true });
+    }
+    return await finish(ws, doc, body.method || "auto", undefined, true);
+  } catch (e) {
+    return reply(e instanceof Error ? e.message : "Belge güncellenemedi.", 422);
   }
-  const ws = await getWorkspace(id, userId);
-  if (!ws) {
-    return NextResponse.json({ error: "Workspace yok" }, { status: 404 });
-  }
-  const docs = await listDocuments(id);
-  const doc = docs.find((d) => d.id === docId);
-  if (!doc) {
-    return NextResponse.json({ error: "Belge yok" }, { status: 404 });
-  }
-  await updateDocument(id, docId, {
-    status: "error",
-    errorMessage:
-      "🔄 Belgeyi silip 'Belge Ekle' ile farklı bir yöntem seçerek tekrar yükleyin.",
-  });
-  return NextResponse.json({ ok: true });
 }

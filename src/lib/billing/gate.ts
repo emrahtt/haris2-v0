@@ -31,7 +31,7 @@ export async function assertUserCanUseAi(
     nearLimit: remaining <= Math.max(3, Math.floor(limit * 0.2)),
     reason: allowed
       ? undefined
-      : `AI kotanız bitti (${base.current}/${limit}). Plan satın alın veya paket alın — başkasının API bakiyesi kullanılmaz.`,
+      : `Bu işlem için yeterli kullanım hakkınız yok. Kalan ${remaining}, gereken ${units}.`,
   };
 }
 

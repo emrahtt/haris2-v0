@@ -25,13 +25,9 @@ import { readPdfText, assessPdfTextQuality, splitPdf, type PdfChunk } from "./pd
 import { prepareImage } from "./image-prep";
 import { readPdfOcrPages, formatPdfOcrPages } from "./pdf-coverage";
 
-export type ExtractionMethod =
-  | "auto"
-  | "fast"
-  | "claude_vision"
-  | "openai_vision"
-  | "gemini_vision"
-  | "best_of_3";
+import { documentAiOcr } from "./document-ai";
+import { FILE_LIMIT, type ExtractionMethod } from "./options";
+export type { ExtractionMethod } from "./options";
 
 export interface ExtractResult {
   text: string;
@@ -61,7 +57,7 @@ interface EngineOutcome {
   incomplete?: boolean;
 }
 
-const MAX_PDF_SIZE = 30 * 1024 * 1024;
+const MAX_PDF_SIZE = FILE_LIMIT;
 const GEMINI_PAGES_PER_CHUNK = 20;
 
 const ENGINE_LABEL: Record<Engine, string> = {
@@ -71,6 +67,7 @@ const ENGINE_LABEL: Record<Engine, string> = {
 };
 
 const ENGINE_ORDER: Record<ExtractionMethod, Engine[]> = {
+  document_ai: [],
   auto: ["gemini", "claude", "openai"],
   fast: ["gemini", "claude", "openai"],
   best_of_3: ["gemini", "claude", "openai"],
@@ -117,6 +114,25 @@ export async function extractFromFile(
     };
   }
 
+  if (method === "document_ai") {
+    return documentAiOcr(buffer, mimeType);
+  }
+  if (mimeType === "image/tiff" || /\.tiff?$/i.test(filename)) {
+    const sharp = (await import("sharp")).default;
+    const count = (await sharp(buffer).metadata()).pages || 1;
+    const pages = new Map<number, string>();
+    let cost = 0;
+    const models = new Set<string>();
+    for (let i = 0; i < count; i++) {
+      const data = await sharp(buffer, {page:i}).png().toBuffer();
+      const result = await extractImage(data, "image/png", method, startTime);
+      if (!result.text || result.incomplete) return {...result, text:"", incomplete:true, pageCount:count, userMessage:"TIFF sayfası okunamadı: "+(i+1)};
+      pages.set(i+1,result.text);
+      cost += result.estimatedCost || 0;
+      if (result.modelUsed) models.add(result.modelUsed);
+    }
+    return {text:formatPdfOcrPages(pages),pageCount:count,usedAI:true,method:"tiff_ocr",modelUsed:[...models].join(", "),estimatedCost:cost};
+  }
   if (mimeType.startsWith("image/") || /\.(jpe?g|png|webp|heic|heif|tiff?|bmp|gif)$/.test(lower)) {
     const imageMime = mimeType.startsWith("image/") ? mimeType : guessImageMime(lower);
     return extractImage(buffer, imageMime, method, startTime);
@@ -149,8 +165,8 @@ async function extractPdf(
     const sizeMB = (buffer.length / 1024 / 1024).toFixed(1);
     return errorResult(
       startTime,
-      `PDF ${sizeMB}MB > 30MB`,
-      `📄 PDF çok büyük (${sizeMB} MB). Maksimum 30 MB. Dosyayı bölüp tekrar yükleyin.`
+      `PDF ${sizeMB}MB > 50 MiB`,
+      `📄 PDF çok büyük (${sizeMB} MB). Maksimum 50 MiB. Dosyayı bölüp tekrar yükleyin.`
     );
   }
 
@@ -174,7 +190,7 @@ async function extractPdf(
     }
     if (parsed.text.length > 50) {
       return {
-        text: parsed.text,
+        text: formatPdfOcrPages(new Map(parsed.pageTexts.map((text, i) => [i+1, text]))),
         pageCount,
         method: "pdf_parse_fast",
         modelUsed: `${parserLabel} — AI yok`,
@@ -197,7 +213,7 @@ async function extractPdf(
 
   if (method === "auto" && quality.usable) {
     return {
-      text: parsed.text,
+      text: formatPdfOcrPages(new Map(parsed.pageTexts.map((text, i) => [i+1, text]))),
       pageCount,
       method: "auto_pdf_parse",
       modelUsed: `Otomatik (${parserLabel} yeterliydi)`,
@@ -218,7 +234,7 @@ async function extractPdf(
 
   if (!result.incomplete && quality.usable) {
     return {
-      text: parsed.text,
+      text: formatPdfOcrPages(new Map(parsed.pageTexts.map((text, i) => [i+1, text]))),
       pageCount,
       method: "pdf_parse_fallback",
       modelUsed: `${parserLabel} (AI okuyamadı)`,
@@ -379,9 +395,15 @@ async function pdfWithOpenAI(
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return engineFail("OPENAI_API_KEY eksik");
 
-  let pngPages;
+  let pngPages: Buffer[];
   try {
-    pngPages = await pdfToPng(buffer, { viewportScale: 2.0, useSystemFonts: false });
+    const rendered = await pdfToPng(buffer, { viewportScale: 2.0, useSystemFonts: false });
+    pngPages = rendered.map((page) => {
+      if (page.kind !== "content" || !page.content?.length) {
+        throw new Error("PDF sayfasının PNG içeriği alınamadı.");
+      }
+      return page.content;
+    });
   } catch (e) {
     return engineFail(`PDF→PNG dönüşümü başarısız: ${String(e).slice(0, 150)}`);
   }
@@ -391,8 +413,8 @@ async function pdfWithOpenAI(
 
   const model = getOcrModels().openai;
   const results = await runWithLimit(
-    pngPages.map((page, i) => () =>
-      callOpenAIVision(apiKey, model, page.content as Buffer, "image/png", startPage + i, totalPages || pngPages.length)
+    pngPages.map((image, i) => () =>
+      callOpenAIVision(apiKey, model, image, "image/png", startPage + i, totalPages || pngPages.length)
     ),
     3
   );
@@ -429,6 +451,7 @@ async function extractImage(
   method: ExtractionMethod,
   startTime: number
 ): Promise<ExtractResult> {
+  if (method === "fast") return errorResult(startTime,"Görsel OCR gerektiriyor.","Görsel için Akıllı okuma veya Document AI seçin.");
   const image = await prepareImage(buffer, mimeType);
   const prompt =
     "Bu görseldeki tüm metni eksiksiz ve birebir çıkar. Tablo varsa markdown, damga/imza/kaşe varsa belirt.";

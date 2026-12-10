@@ -8,6 +8,7 @@
  */
 
 import { AGENTS } from "../orchestra/agents";
+import { MODEL_REGISTRY } from "../providers";
 
 export interface ClassificationResult {
   category: string;
@@ -35,10 +36,7 @@ export async function classifyDocument(
   filename: string,
   extractedText: string
 ): Promise<ClassificationResult> {
-  const modelSpec = process.env.HARIS_QUICK_MODEL ?? "anthropic:claude-sonnet-4-6";
-  const [provider, modelId] = modelSpec.includes(":")
-    ? modelSpec.split(":")
-    : ["openai", modelSpec];
+  const {provider,modelId}=MODEL_REGISTRY.quick;
 
   if (extractedText.length < 20) {
     return mockClassify(filename, extractedText);
@@ -53,8 +51,8 @@ export async function classifyDocument(
     } else {
       return await callOpenAI(modelId, prompt);
     }
-  } catch (e) {
-    console.error("[classify] hata:", e);
+  } catch {
+    console.warn("[classify] Model sınıflandırması kullanılamadı.");
     return mockClassify(filename, extractedText);
   }
 }

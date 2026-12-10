@@ -22,9 +22,11 @@ import { MODEL_REGISTRY, type ModelRole } from "./index";
 // TYPES
 // ─────────────────────────────────────────────────────────
 
+import {providerContent,type SourcePacket} from "../orchestra/source-packet";
+
 export interface AnthropicMessage {
   role: "user" | "assistant";
-  content: string | AnthropicContentBlock[];
+  content: string | Array<Record<string,unknown>>;
 }
 
 export interface AnthropicContentBlock {
@@ -39,6 +41,8 @@ export interface AnthropicCallOptions {
   cacheablePrefix: string;
   /** Volatile suffix (kullanıcı mesajı) */
   userMessage: string;
+  evidence?: SourcePacket;
+  cacheEvidence?: boolean;
   /** Konuşma geçmişi (varsa) — cache dışı, dinamik */
   conversationHistory?: AnthropicMessage[];
   maxTokens?: number;
@@ -78,7 +82,7 @@ export async function callAnthropicOptimized(
   const model = MODEL_REGISTRY[options.role];
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
-    return mockResult(options);
+    throw Error("Anthropic anahtarı bağlı değil; belge gönderilmedi.");
   }
 
   const baseURL =
@@ -113,7 +117,7 @@ export async function callAnthropicOptimized(
   // Messages: conversation history + user message
   const messages: AnthropicMessage[] = [
     ...(options.conversationHistory ?? []),
-    { role: "user", content: options.userMessage },
+    { role: "user", content: options.evidence ? providerContent("anthropic",options.evidence,options.userMessage,options.cacheEvidence) : options.userMessage },
   ];
 
   // Effort parameter (sadece Fable 5)
@@ -151,8 +155,8 @@ export async function callAnthropicOptimized(
       clearTimeout(tid);
 
       if (!res.ok) {
-        const errText = await res.text();
-        lastError = `HTTP ${res.status}: ${errText.slice(0, 200)}`;
+        await res.body?.cancel();
+        lastError = "HTTP "+res.status+" · Sağlayıcı isteği kabul etmedi.";
 
         // Retry edilebilir mi?
         if (
@@ -167,6 +171,7 @@ export async function callAnthropicOptimized(
 
       const data = await res.json();
 
+      if (!["stop_sequence","end_turn"].includes(data.stop_reason)) throw Error("Yanıt tamamlanmadı: "+String(data.stop_reason));
       // Content extract
       const text = Array.isArray(data.content)
         ? data.content
@@ -175,6 +180,7 @@ export async function callAnthropicOptimized(
             .join("\n")
         : "";
 
+      if (!text.trim()) throw Error("Sağlayıcı boş yanıt verdi.");
       // Usage stats
       const inputTokens = data.usage?.input_tokens ?? 0;
       const outputTokens = data.usage?.output_tokens ?? 0;
@@ -216,12 +222,12 @@ export async function callAnthropicOptimized(
         cacheHitRate,
         modelUsed: model.displayName,
         stopReason: data.stop_reason ?? "end_turn",
-        rawResponse: data,
+        rawResponse: {response:data,sourceDelivery:{model:model.modelId,accepted:options.evidence?.coverage || []}},
       };
     } catch (e) {
       clearTimeout(tid);
       lastError = String(e).slice(0, 200);
-      if (attempt < maxRetries) {
+      if (attempt < maxRetries && (e instanceof TypeError || controller.signal.aborted)) {
         await sleep(1000 * Math.pow(2, attempt));
         continue;
       }
@@ -238,24 +244,4 @@ export async function callAnthropicOptimized(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-function mockResult(options: AnthropicCallOptions): AnthropicCallResult {
-  const model = MODEL_REGISTRY[options.role];
-  return {
-    content:
-      "[Demo yanıt — ANTHROPIC_API_KEY eksik]\n\nGerçek API key eklendiğinde bu mesaj yerine gerçek Claude yanıtı gelecek.",
-    usage: {
-      inputTokens: 100,
-      outputTokens: 50,
-      cacheCreationTokens: 0,
-      cacheReadTokens: 0,
-    },
-    cost: 0,
-    cacheSavings: 0,
-    cacheHitRate: 0,
-    modelUsed: model.displayName + " (demo)",
-    stopReason: "end_turn",
-    rawResponse: { mock: true },
-  };
 }

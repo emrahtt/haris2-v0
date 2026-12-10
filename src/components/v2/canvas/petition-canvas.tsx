@@ -6,7 +6,9 @@
  * Sprint 11.5'te markdown önizleme. Faz 13'te Tiptap editor + version history.
  */
 
-import { useState } from "react";
+import { useState,useEffect } from "react";
+import {readDraft,writeDraft} from "@/lib/v2/ingest/draft-store";
+import {jsonReply} from "@/lib/v2/ingest/upload-client";
 import { TiptapEditor } from "./tiptap-editor";
 
 interface PetitionCanvasProps {
@@ -16,6 +18,7 @@ interface PetitionCanvasProps {
   isGenerating?: boolean;
   emptyHint?: string;
   workspaceId?: string;
+  onSaved?:(version:number,markdown:string)=>void;
 }
 
 export function PetitionCanvas({
@@ -24,9 +27,15 @@ export function PetitionCanvas({
   qualityScore,
   isGenerating,
   emptyHint,
-  workspaceId,
+  workspaceId, onSaved,
 }: PetitionCanvasProps) {
   const [editMode, setEditMode] = useState(false);
+  const [draft,setDraft]=useState<string>(),[warning,setWarning]=useState(""),[ready,setReady]=useState(false);
+  const draftKey=workspaceId+"/petition/"+(version||0);
+  useEffect(()=>{let current=true;setReady(false);setDraft(undefined);
+    readDraft<string>(draftKey).then(value=>{if(current){setDraft(value);setReady(true);}}).catch(()=>{if(current){setReady(true);setWarning("Yerel taslak açılamadı.");}});
+    return ()=>{current=false;};
+  },[draftKey]);
 
   if (!markdown && !isGenerating) {
     return (
@@ -60,15 +69,9 @@ export function PetitionCanvas({
 
   const handleSaveVersion = async (newMarkdown: string) => {
     if (!workspaceId) return;
-    try {
-      await fetch(`/api/v2/workspaces/${workspaceId}/petition/versions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ markdown: newMarkdown }),
-      });
-    } catch (e) {
-      console.error("Versiyon kaydetme hatası:", e);
-    }
+    const {version:newVersion}=await jsonReply(await fetch("/api/v2/workspaces/"+workspaceId+"/petition/versions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({markdown:newMarkdown,baseVersion:version||0})}));
+    await writeDraft(draftKey,undefined).catch(()=>setWarning("Kaydedildi. Yerel taslak temizlenemedi."));
+    setDraft(undefined);onSaved?.(newVersion,newMarkdown);
   };
 
   return (
@@ -147,10 +150,14 @@ export function PetitionCanvas({
         </div>
       </div>
 
+      {warning && <p role="alert">{warning}</p>}
+      {draft!==undefined && !editMode && <button className="text-amber-300" onClick={()=>setEditMode(true)}>Kaydedilmemiş düzenlemeyi aç</button>}
       {/* Content */}
-      {editMode ? (
+      {editMode && ready ? (
         <TiptapEditor
-          initialMarkdown={markdown ?? ""}
+          initialMarkdown={draft ?? markdown ?? ""}
+          onChange={(_html,md)=>{void writeDraft(draftKey,md).catch(()=>setWarning("Taslak saklanamadı. Sürümü kaydedin."));}}
+          onBlurDraft={md=>setDraft(md)}
           onSave={handleSaveVersion}
         />
       ) : (

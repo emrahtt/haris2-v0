@@ -224,7 +224,7 @@ export async function createWorkspace(
 ): Promise<WorkspaceRow> {
   const now = new Date().toISOString();
   const row: WorkspaceRow = {
-    id: uuid(),
+    id: init.id || uuid(),
     user_id: userId,
     title: init.title,
     case_description: init.case_description ?? "",
@@ -248,6 +248,8 @@ export async function createWorkspace(
   };
 
   if (shouldUseDemoStore(userId)) {
+    const previous=DEMO_STORE.workspaces.find(w=>w.id===row.id && w.user_id===userId);
+    if(previous) return previous;
     DEMO_STORE.workspaces.unshift(row);
     DEMO_STORE.documents.set(row.id, []);
     return row;
@@ -267,20 +269,40 @@ export async function createWorkspace(
     })
     .select()
     .single();
+  if(error?.code==="23505" && init.id) {
+    const previous=await getWorkspace(init.id,userId);if(previous) return previous;
+  }
   if (error) throw new Error(error.message);
   return data as WorkspaceRow;
+}
+
+export async function beginAnalysis(id:string,user:string,round:number) {
+  if (isDemoMode) {
+    const row=DEMO_STORE.workspaces.find(w=>w.id===id && w.user_id===user);
+    if (!row || row.orchestration_status==="running") return false;
+    row.orchestration_status="running"; row.current_round=round; return true;
+  }
+  const db=await createClient();
+  if (!db) throw Error("Veritabanı bağlantısı yok.");
+  const stale=new Date(Date.now()-6*60_000).toISOString();
+  const {data,error}=await db.from("workspaces").update({orchestration_status:"running",current_round:round,updated_at:new Date().toISOString()})
+    .eq("id",id).eq("user_id",user).or("orchestration_status.neq.running,updated_at.lt."+stale).select("id").maybeSingle();
+  if (error) throw Error(error.message);
+  return Boolean(data);
 }
 
 export async function updateWorkspace(
   workspaceId: string,
   userId: string,
-  patch: Partial<WorkspaceRow>
+  patch: Partial<WorkspaceRow>,
+  expectedUpdatedAt?:string
 ): Promise<void> {
   if (shouldUseDemoStore(userId)) {
     const idx = DEMO_STORE.workspaces.findIndex(
       (w) => w.id === workspaceId && w.user_id === userId
     );
     if (idx >= 0) {
+      if(expectedUpdatedAt && DEMO_STORE.workspaces[idx].updated_at!==expectedUpdatedAt) throw Error("Dava değişti. Yenileyin.");
       DEMO_STORE.workspaces[idx] = {
         ...DEMO_STORE.workspaces[idx],
         ...patch,
@@ -291,11 +313,11 @@ export async function updateWorkspace(
   }
   const supabase = await createClient();
   if (!supabase) return;
-  await supabase
-    .from("workspaces")
-    .update(patch)
-    .eq("id", workspaceId)
-    .eq("user_id", userId);
+  let query=supabase.from("workspaces").update({...patch,updated_at:new Date().toISOString()}).eq("id",workspaceId).eq("user_id",userId);
+  if(expectedUpdatedAt)query=query.eq("updated_at",expectedUpdatedAt);
+  const {data,error}=await query.select("id").maybeSingle();
+  if(error)throw Error(error.message);
+  if(!data)throw Error("Dava değişti. Yenileyin.");
 }
 
 export async function listDocuments(
@@ -306,13 +328,14 @@ export async function listDocuments(
   }
   const supabase = await createClient();
   if (!supabase) return [];
-  const { data, error } = await supabase
-    .from("workspace_documents")
-    .select("*")
-    .eq("workspace_id", workspaceId)
-    .order("created_at", { ascending: true });
-  if (error) return [];
-  return (data ?? []).map(mapDbDocToVault);
+  const documents:VaultDocument[] = [];
+  for (let offset=0;;offset+=100) {
+    const {data,error}=await supabase.from("workspace_documents").select("*").eq("workspace_id",workspaceId)
+      .order("created_at").order("id").range(offset,offset+99);
+    if (error) throw Error("Belge listesi okunamadı: "+error.message);
+    documents.push(...(data || []).map(mapDbDocToVault));
+    if (!data || data.length < 100) return documents;
+  }
 }
 
 export async function addDocument(
@@ -339,7 +362,33 @@ export async function addDocument(
     summary: doc.summary,
     extracted_text: doc.extractedText,
     status: doc.status,
-  });
+    storage_path: doc.storagePath,
+  }).throwOnError();
+}
+
+export async function getDocument(workspaceId: string, docId: string) {
+  if (isDemoMode) return DEMO_STORE.documents.get(workspaceId)?.find(d => d.id === docId) ?? null;
+  const db = await createClient();
+  if (!db) throw Error("Veritabanına bağlanılamadı.");
+  const {data,error} = await db.from("workspace_documents").select("*").eq("workspace_id",workspaceId).eq("id",docId).maybeSingle();
+  if (error) throw Error(error.message);
+  return data ? mapDbDocToVault(data) : null;
+}
+
+export async function claimDocument(workspaceId: string, docId: string, status: VaultDocument["status"]) {
+  if (isDemoMode) {
+    const doc = DEMO_STORE.documents.get(workspaceId)?.find(d => d.id === docId);
+    if (!doc || doc.status !== status) return false;
+    doc.status = "extracting";
+    return true;
+  }
+  const db = await createClient();
+  if (!db) throw Error("Veritabanına bağlanılamadı.");
+  let claim = db.from("workspace_documents").update({status:"extracting",updated_at:new Date().toISOString()}).eq("workspace_id",workspaceId).eq("id",docId).eq("status",status);
+  if (status==="extracting" || status==="classifying") claim=claim.lt("updated_at",new Date(Date.now()-360_000).toISOString());
+  const {data,error}=await claim.select("id").maybeSingle();
+  if (error) throw Error(error.message);
+  return Boolean(data);
 }
 
 export async function updateDocument(
@@ -361,15 +410,24 @@ export async function updateDocument(
   const dbPatch: Record<string, unknown> = {};
   if (patch.category) dbPatch.category = patch.category;
   if (patch.summary !== undefined) dbPatch.summary = patch.summary;
-  if (patch.extractedText) dbPatch.extracted_text = patch.extractedText;
+  if (patch.extractedText !== undefined) dbPatch.extracted_text = patch.extractedText;
   if (patch.status) dbPatch.status = patch.status;
   if (patch.errorMessage !== undefined) dbPatch.error_message = patch.errorMessage;
-  // Not: extraction_method, model_used vb. metadata jsonb içinde tutulabilir; şimdilik error_message yeter
+  if (patch.storagePath !== undefined) dbPatch.storage_path = patch.storagePath;
+  if (patch.pageCount !== undefined) dbPatch.page_count = patch.pageCount;
+  if (patch.extractionMethod !== undefined) dbPatch.extraction_meta = {
+    extractionMethod: patch.extractionMethod, modelUsed: patch.modelUsed,
+    extractionCost: patch.extractionCost, extractionDurationMs: patch.extractionDurationMs,
+    fullTextStored: patch.fullTextStored, recommendedVisualPages: patch.recommendedVisualPages,
+    warnings: patch.warnings,
+  };
+  if (patch.visualPages !== undefined) dbPatch.visual_pages = patch.visualPages;
+  if (patch.visualFile !== undefined) dbPatch.visual_file = patch.visualFile;
   await supabase
     .from("workspace_documents")
     .update(dbPatch)
     .eq("id", docId)
-    .eq("workspace_id", workspaceId);
+    .eq("workspace_id", workspaceId).select("id").single().throwOnError();
 }
 
 /**
@@ -391,16 +449,21 @@ export async function deleteDocument(
     .from("workspace_documents")
     .delete()
     .eq("id", docId)
-    .eq("workspace_id", workspaceId);
+    .eq("workspace_id", workspaceId).throwOnError();
 }
 
 function mapDbDocToVault(d: Record<string, unknown>): VaultDocument {
   return {
+    ...(d.extraction_meta as Pick<VaultDocument, "modelUsed" | "extractionMethod" | "fullTextStored" | "recommendedVisualPages" | "warnings"> ?? {}),
+    storagePath: (d.storage_path as string) ?? undefined,
+    visualPages: (d.visual_pages as number[]) ?? undefined,
+    visualFile: (d.visual_file as boolean) ?? undefined,
     id: d.id as string,
     filename: d.filename as string,
     mimeType: d.mime_type as string,
     sizeBytes: Number(d.size_bytes),
     uploadedAt: d.created_at as string,
+    updatedAt: d.updated_at as string,
     category: (d.category as string) ?? undefined,
     summary: (d.summary as string) ?? undefined,
     extractedText: (d.extracted_text as string) ?? undefined,
@@ -462,7 +525,7 @@ export async function saveAgentOutput(
   }
   const supabase = await createClient();
   if (!supabase) return;
-  await supabase.from("agent_runs").upsert(
+  await supabase.from("agent_runs").insert(
     {
       workspace_id: workspaceId,
       user_id: userId,
@@ -480,9 +543,8 @@ export async function saveAgentOutput(
       started_at: output.startedAt,
       finished_at: output.finishedAt,
       error_message: output.error,
-    },
-    { onConflict: "workspace_id,agent_id,round_number" }
-  );
+    }
+  ).throwOnError();
 }
 
 export async function listAgentOutputs(
@@ -493,12 +555,13 @@ export async function listAgentOutputs(
   }
   const supabase = await createClient();
   if (!supabase) return [];
-  const { data } = await supabase
-    .from("agent_runs")
-    .select("*")
-    .eq("workspace_id", workspaceId)
-    .order("round_number");
-  return (data ?? []).map((r: Record<string, unknown>) => ({
+  const records:Record<string,unknown>[]=[];
+  for(let offset=0;;offset+=100){
+    const {data,error}=await supabase.from("agent_runs").select("*").eq("workspace_id",workspaceId).order("round_number").order("started_at").order("id").range(offset,offset+99);
+    if(error)throw Error(error.message);
+    records.push(...(data||[])); if(!data || data.length<100)break;
+  }
+  return records.map(r=>({
     agentId: r.agent_id as AgentOutput["agentId"],
     round: r.round_number as AgentOutput["round"],
     status: r.status as AgentOutput["status"],
@@ -541,7 +604,8 @@ export async function saveAgentMessage(
     round_number: msg.round ?? null,
     message_type: msg.type,
     content: msg.content,
-  });
+    source_delivery:msg.sourceDelivery,
+  }).throwOnError();
 }
 
 export async function listAgentMessages(
@@ -552,12 +616,13 @@ export async function listAgentMessages(
   }
   const supabase = await createClient();
   if (!supabase) return [];
-  const { data } = await supabase
-    .from("agent_messages")
-    .select("*")
-    .eq("workspace_id", workspaceId)
-    .order("created_at");
-  return (data ?? []).map((m: Record<string, unknown>) => ({
+  const records:Record<string,unknown>[]=[];
+  for(let offset=0;;offset+=100){
+    const {data,error}=await supabase.from("agent_messages").select("*").eq("workspace_id",workspaceId).order("created_at").order("id").range(offset,offset+99);
+    if(error)throw Error(error.message);
+    records.push(...(data||[]));if(!data || data.length<100)break;
+  }
+  return records.map(m=>({
     id: m.id as string,
     from: m.from_agent as AgentMessage["from"],
     to: m.to_agent as AgentMessage["to"],
@@ -565,6 +630,7 @@ export async function listAgentMessages(
     timestamp: m.created_at as string,
     content: m.content as string,
     type: m.message_type as AgentMessage["type"],
+    sourceDelivery:m.source_delivery as AgentMessage["sourceDelivery"],
   }));
 }
 
@@ -603,8 +669,8 @@ export async function savePetitionVersion(
     quality_report: data.qualityReport,
     quality_score: data.qualityScore,
     created_by_agent: data.createdByAgent,
-    author: "ai",
-  });
+    author: data.createdByAgent==="user" ? "user" : "ai",
+  }).throwOnError();
 }
 
 export async function getLatestPetition(

@@ -50,7 +50,7 @@ export function getOcrModels(): OcrModels {
 
 export const OCR_SYSTEM_PROMPT = `Sen profesyonel Türk hukuk belge OCR uzmanısın. Görevin belgedeki metni BİREBİR ve EKSİKSİZ yazıya dökmek.
 
-Türkçe karakterleri (ç, ğ, ı, ö, ş, ü, İ, Ç, Ğ, Ş, Ö, Ü) HATASIZ koru. ASLA Arapça, Farsça, İbranice veya başka alfabe ekleme.
+Türkçe karakterleri (ç, ğ, ı, ö, ş, ü, İ, Ç, Ğ, Ş, Ö, Ü) HATASIZ koru. Belgenin özgün dilini koru; İngilizce metni İngilizce, Türkçe metni Türkçe aktar. Kaynakta olmayan karakter ekleme.
 
 KURALLAR:
 1. Sadece belgedeki metni döndür; yorum, özet veya açıklama YOK

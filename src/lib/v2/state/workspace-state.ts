@@ -18,10 +18,18 @@ export interface VaultDocument {
   mimeType: string;
   sizeBytes: number;
   uploadedAt: string;
+  updatedAt?: string;
   /** Vaka Alıcısı tarafından doldurulur */
   category?: string;
   summary?: string;
   extractedText?: string;
+  extractedLength?: number;
+  storagePath?: string;
+  fullTextStored?: boolean;
+  visualPages?: number[];
+  visualFile?: boolean;
+  recommendedVisualPages?: number[];
+  warnings?: string[];
   /** OCR/sınıflama durumu */
   status: "uploading" | "extracting" | "classifying" | "ready" | "error";
   /** Hangi AI modeli kullanıldı (UI rozeti için) */
@@ -53,6 +61,7 @@ export interface AgentOutput {
 }
 
 export interface AgentMessage {
+  sourceDelivery?: {model:string;accepted:string[]};
   /** Ajan-ajan veya şef-ajan iç diyalog mesajı */
   id: string;
   from: AgentId | "user";
@@ -89,6 +98,12 @@ export interface UserCheckpoint {
 }
 
 export interface UserPreferences {
+  method?: import("../ingest/options").ExtractionMethod;
+  evidenceMode?: import("../ingest/options").EvidenceMode;
+  testRun?: boolean;
+  cacheEvidence?: boolean;
+  activeRunSince?: string;
+  pendingCheckpoint?: UserCheckpoint | null;
   petitionLength: "short" | "standard" | "comprehensive";
   qualityMode: "strict" | "flexible";
   checkpointMode: "always_ask" | "ask_on_conflict" | "auto_continue";

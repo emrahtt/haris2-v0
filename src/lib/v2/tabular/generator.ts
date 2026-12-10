@@ -1,3 +1,7 @@
+import {buildSourcePacket} from "../orchestra/source-packet";
+import {callEvidenceModel} from "../providers/evidence-call";
+import {MODEL_REGISTRY} from "../providers";
+import type {WorkspaceRow} from "../workspace/db";
 /**
  * HARIS v2 — Tabular Review Generator
  *
@@ -24,6 +28,7 @@ export interface TabularCell {
 
 export interface TabularReview {
   columns: TabularColumn[];
+  deliveries?:{model:string;accepted:string[]}[];
   /** rows: { docId: { columnId: cell } } */
   rows: Record<string, Record<string, TabularCell>>;
 }
@@ -33,140 +38,27 @@ export interface TabularReview {
  */
 export async function generateTabularReview(
   documents: VaultDocument[],
-  columns: TabularColumn[]
+  columns: TabularColumn[],
+  ws: WorkspaceRow
 ): Promise<TabularReview> {
   const rows: Record<string, Record<string, TabularCell>> = {};
 
-  // Her belge için tek bir AI çağrısı (tüm soruları paralel sor)
-  await Promise.all(
-    documents.map(async (doc) => {
-      try {
-        const cells = await extractAnswersForDocument(doc, columns);
-        rows[doc.id] = cells;
-      } catch {
-        // Hata olursa boş hücreler
-        rows[doc.id] = Object.fromEntries(
-          columns.map((c) => [c.id, { value: "[hata]", confidence: "low" as const }])
-        );
-      }
-    })
-  );
-
-  return { columns, rows };
-}
-
-async function extractAnswersForDocument(
-  doc: VaultDocument,
-  columns: TabularColumn[]
-): Promise<Record<string, TabularCell>> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) return mockAnswers(doc, columns);
-
-  const model = process.env.HARIS_QUICK_MODEL?.split(":")[1] ?? "gpt-5.4-mini";
-  const text = (doc.extractedText ?? doc.summary ?? "").slice(0, 8000);
-
-  if (text.length < 30) {
-    return Object.fromEntries(
-      columns.map((c) => [c.id, { value: "—", confidence: "low" as const }])
-    );
-  }
-
-  const questions = columns
-    .map((c, i) => `${i + 1}. (${c.id}) ${c.question}`)
-    .join("\n");
-
-  const prompt = `Belge: ${doc.filename} [${doc.category ?? "?"}]
-
-İçerik:
-"""
-${text}
-"""
-
-SORULAR:
-${questions}
-
-ÇIKTI SADECE JSON formatında, her column_id için { value, sourceRef, confidence } objesi:
-{
-  "${columns[0].id}": { "value": "12.03.2024", "sourceRef": "s.1 §2", "confidence": "high" },
-  ...
-}
-
-confidence değerleri: "high" | "medium" | "low"
-Cevap belgede yoksa value: "—", confidence: "low"`;
-
-  try {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        ...(model.startsWith("gpt-5") || model.startsWith("o1") || model.startsWith("o3")
-          ? { max_completion_tokens: 1000 }
-          : { max_tokens: 1000 }),
-        ...(model.startsWith("gpt-5") || model.startsWith("o1") || model.startsWith("o3")
-          ? {}
-          : { temperature: 0.1 }),
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              "Türk hukuk belgelerinden yapılandırılmış veri çıkaran bir asistansın. Sadece JSON döner, başka metin yazmazsın. Türkçe karakterleri koru.",
-          },
-          { role: "user", content: prompt },
-        ],
-      }),
-    });
-    if (!res.ok) throw new Error(`OpenAI ${res.status}`);
-    const data = await res.json();
-    const raw = data.choices?.[0]?.message?.content ?? "{}";
-    const parsed = JSON.parse(raw) as Record<string, Partial<TabularCell>>;
-
-    const cells: Record<string, TabularCell> = {};
+  const deliveries:NonNullable<TabularReview["deliveries"]>=[];
+  for (const doc of documents) {
+    const packet = await buildSourcePacket(ws.id,ws.user_id,[doc],ws.preferences);
+    const prompt = columns.map(c=>c.id+" — "+c.question).join("\n");
+    const result = await callEvidenceModel(MODEL_REGISTRY.quick,
+      "Her sütun kodu için value, sourceRef ve confidence içeren JSON nesnesi ver. Dosya ve sayfa göster. Bilinmeyeni belirt.",
+      prompt,packet,ws.preferences.testRun ? 900 : 3000,ws.preferences.cacheEvidence,true);
+    deliveries.push(result.rawResponse.sourceDelivery);
+    const parsed = JSON.parse(result.content.replace(/^`{3}(?:json)?\s*|\s*`{3}$/g,""));
+    rows[doc.id] = {};
     for (const col of columns) {
-      const r = parsed[col.id];
-      cells[col.id] = r
-        ? {
-            value: typeof r.value === "string" ? r.value : "—",
-            sourceRef: typeof r.sourceRef === "string" ? r.sourceRef : undefined,
-            confidence: r.confidence ?? "medium",
-          }
-        : { value: "—", confidence: "low" };
-    }
-    return cells;
-  } catch {
-    return mockAnswers(doc, columns);
-  }
-}
-
-function mockAnswers(
-  doc: VaultDocument,
-  columns: TabularColumn[]
-): Record<string, TabularCell> {
-  const cells: Record<string, TabularCell> = {};
-  for (const col of columns) {
-    if (col.question.toLowerCase().includes("tarih")) {
-      cells[col.id] = {
-        value: "12.03.2024",
-        sourceRef: "s.1",
-        confidence: "medium",
-      };
-    } else if (
-      col.question.toLowerCase().includes("tutar") ||
-      col.question.toLowerCase().includes("bedel")
-    ) {
-      cells[col.id] = {
-        value: doc.summary?.match(/[\d.,]+\s*TL/)?.[0] ?? "—",
-        confidence: "medium",
-      };
-    } else {
-      cells[col.id] = { value: "—", confidence: "low" };
+      if (typeof parsed[col.id]?.value !== "string") throw Error(doc.filename+" için "+col.id+" yanıtı eksik.");
+      rows[doc.id][col.id] = parsed[col.id];
     }
   }
-  return cells;
+  return { columns, rows, deliveries };
 }
 
 /**

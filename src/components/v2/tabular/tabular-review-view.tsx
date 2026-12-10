@@ -7,7 +7,8 @@
  * uyarısı. Kullanıcı kolon ekler/silebilir, AI çağrılır.
  */
 
-import { useState } from "react";
+import { useState,useEffect } from "react";
+import {jsonReply} from "@/lib/v2/ingest/upload-client";
 import type { VaultDocument } from "@/lib/v2/state/workspace-state";
 
 interface TabularColumn {
@@ -25,6 +26,7 @@ interface TabularCell {
 interface TabularReview {
   columns: TabularColumn[];
   rows: Record<string, Record<string, TabularCell>>;
+  deliveries?:{model:string;accepted:string[]}[];
 }
 
 interface Props {
@@ -47,6 +49,13 @@ export function TabularReviewView({ workspaceId, documents, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [newQuestion, setNewQuestion] = useState("");
 
+  useEffect(()=>{
+    let active=true;
+    fetch("/api/v2/workspaces/"+workspaceId+"/tabular",{cache:"no-store"}).then(jsonReply).then(({review:stored})=>{
+      if(active && stored){setReview(stored);setColumns(stored.columns);}
+    }).catch(e=>{if(active)setError(String(e));});
+    return ()=>{active=false;};
+  },[workspaceId]);
   const addColumn = () => {
     if (!newQuestion.trim()) return;
     const id = `col_${Date.now()}`;
@@ -70,8 +79,7 @@ export function TabularReviewView({ workspaceId, documents, onClose }: Props) {
           body: JSON.stringify({ columns }),
         }
       );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await jsonReply(res);
       setReview(data.review);
     } catch (e) {
       setError(String(e));
@@ -110,7 +118,8 @@ export function TabularReviewView({ workspaceId, documents, onClose }: Props) {
           işaretlenir.
         </div>
 
-        {/* Kolon yönetimi */}
+        {review?.deliveries?.length ? <details className="my-2 text-xs"><summary>Gönderilen belgeler</summary>{review.deliveries.map((r,i)=><p key={i}>{r.model} · {r.accepted.join(", ")}</p>)}</details> : null}
+      {/* Kolon yönetimi */}
         <div className="mb-4 p-3 rounded-lg border border-white/10 bg-white/[0.02]">
           <div className="text-[10px] uppercase tracking-widest text-slate-500 mb-2">
             Sorularınız ({columns.length})

@@ -17,6 +17,7 @@ import { useState, useRef, useEffect } from "react";
 import { AGENTS, ALL_AGENT_IDS, type AgentId } from "@/lib/v2/orchestra/agents";
 import { MemoryPanel } from "@/components/v2/memory/memory-panel";
 import { PartiesPanel } from "@/components/v2/parties/parties-panel";
+import { modelLabel, type SourceDelivery } from "@/lib/v2/providers/model-receipt";
 import { CitationsView, type Citations } from "@/components/v2/chat/citations-view";
 
 interface ChatMessage {
@@ -27,6 +28,7 @@ interface ChatMessage {
   timestamp: string;
   rawResponse?: unknown;
   systemPrompt?: string;
+  sourceDelivery?: SourceDelivery;
   citations?: Citations;
 }
 
@@ -363,7 +365,7 @@ function ChatBubble({
       <div className="text-base shrink-0 mt-1">{emoji}</div>
       <div className={`flex-1 ${isUser ? "text-right" : ""}`}>
         <div className="text-[10px] text-slate-500 mb-0.5">
-          {name} · {message.timestamp}
+          {name} · {message.timestamp}{message.sourceDelivery && " · " + modelLabel(message.sourceDelivery)}
         </div>
         <div
           className={`inline-block max-w-full text-sm rounded-lg px-3 py-2 ${

@@ -1,3 +1,4 @@
+import { deliveryOf } from "../providers/model-receipt";
 import { uuid } from "../utils/uuid";
 import type { StreamEvent } from "./engine";
 import { AGENTS } from "./agents";
@@ -47,7 +48,7 @@ export async function persistEvent(
         },
         {
           provider: modelInfo.provider,
-          modelId: modelInfo.modelId,
+          modelId: deliveryOf(event.rawResponse)?.model || modelInfo.modelId,
           systemPrompt: agent.systemPrompt,
         },
       );

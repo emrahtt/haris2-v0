@@ -13,16 +13,26 @@ export async function jsonReply(res: Response) {
     );
   return body;
 }
+export type UploadStage = "uploading" | "stored" | "demo";
+
+export const uploadStageText: Record<UploadStage, string> = {
+  uploading: "Supabase’e yükleniyor",
+  stored: "Supabase’e yüklendi · evrak işleniyor",
+  demo: "Yerel denemede işleniyor",
+};
+
 export async function uploadCaseFile(
   caseId: string,
   id: string,
   file: File,
   method: ExtractionMethod,
+  onProgress?: (stage: UploadStage) => void,
 ) {
   validateFile(file);
   const url = "/api/v2/workspaces/" + caseId + "/documents";
   const db = createClient();
   if (!db) {
+    onProgress?.("demo");
     const form = new FormData();
     form.append("files", file);
     form.append("extractionMethod", method);
@@ -38,6 +48,7 @@ export async function uploadCaseFile(
     );
   const prepared = await post({ action: "prepare", docId: id, name: file.name, size: file.size });
   if (prepared.ready) return;
+  if (!prepared.stored) onProgress?.("uploading");
   if (!prepared.stored) {
     const { error } = await db.storage
       .from("workspace-documents")
@@ -51,5 +62,11 @@ export async function uploadCaseFile(
           error.message,
       );
   }
-  return post({ action: "finish", docId: id, method });
+  onProgress?.("stored");
+  try {
+    return await post({ action: "finish", docId: id, method });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "İşlem sonucu alınamadı.";
+    throw Error("Dosya Supabase’e yüklendi. HARİS’te yeniden deneyin. " + message);
+  }
 }

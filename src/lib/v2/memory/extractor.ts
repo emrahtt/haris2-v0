@@ -5,6 +5,7 @@
  * HARIS_QUICK_MODEL provider'ına göre Anthropic veya OpenAI'a router edilir.
  */
 
+import { recordReply } from "../providers/record-activity";
 import { upsertMemoryBlock } from "./db";
 
 interface ExtractedData {
@@ -181,6 +182,7 @@ async function callAnthropicExtractor(
     const jsonStr = jsonMatch ? jsonMatch[1] || jsonMatch[0] : text;
 
     const parsed = JSON.parse(jsonStr) as ExtractedData;
+    recordReply("Dava hafızasına bilgi çıkarma", data, modelId);
     return {
       entities:
         parsed.entities && typeof parsed.entities === "object"
@@ -244,8 +246,9 @@ async function callOpenAIExtractor(
     }
 
     const data = await res.json();
-    const raw = data.choices?.[0]?.message?.content ?? "{}";
+    const raw = data.choices?.[0]?.message?.content;
     const parsed = JSON.parse(raw) as ExtractedData;
+    recordReply("Dava hafızasına bilgi çıkarma", data, modelId);
 
     return {
       entities:

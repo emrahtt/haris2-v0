@@ -1,3 +1,4 @@
+import { identifyModel } from "./model-receipt";
 import type { ModelInfo } from "./index";
 import {
   providerContent,
@@ -46,7 +47,7 @@ export async function callEvidenceModel(
     ...result,
     rawResponse: {
       response: result.rawResponse,
-      sourceDelivery: { model: info.modelId, accepted: packet.coverage },
+      sourceDelivery: { ...identifyModel(result.rawResponse, info.modelId), accepted: packet.coverage },
     },
   };
 }
@@ -251,6 +252,6 @@ async function callOpenAINativeWord(
     content,
     tokensUsed: { input, output },
     cost: (input * info.costPer1MInput + output * info.costPer1MOutput) / 1e6,
-    rawResponse: { response: data, sourceDelivery: { model: info.modelId, accepted } },
+    rawResponse: { response: data, sourceDelivery: { ...identifyModel(data, info.modelId), accepted } },
   };
 }

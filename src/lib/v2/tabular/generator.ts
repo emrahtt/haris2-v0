@@ -1,3 +1,4 @@
+import type { SourceDelivery } from "../providers/model-receipt";
 import {buildSourcePacket} from "../orchestra/source-packet";
 import {callEvidenceModel} from "../providers/evidence-call";
 import {MODEL_REGISTRY} from "../providers";
@@ -28,7 +29,7 @@ export interface TabularCell {
 
 export interface TabularReview {
   columns: TabularColumn[];
-  deliveries?:{model:string;accepted:string[]}[];
+  deliveries?: SourceDelivery[];
   /** rows: { docId: { columnId: cell } } */
   rows: Record<string, Record<string, TabularCell>>;
 }

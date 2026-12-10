@@ -16,6 +16,7 @@
  * Sayfa bütünlüğü doğrulanamayan PDF metni başarılı sonuç olarak döndürülmez.
  */
 
+import { recordReply } from "../providers/record-activity";
 import mammoth from "mammoth";
 import { pdfToPng } from "pdf-to-png-converter";
 import { readUdf, isUdfFile } from "../udf/reader";
@@ -436,7 +437,7 @@ async function pdfWithOpenAI(
     ok: true,
     text: formatPdfOcrPages(pages),
     pageCount: pngPages.length,
-    modelUsed: `GPT ${model} Vision (${pngPages.length} sayfa)`,
+    modelUsed: `GPT ${[...new Set(results.map(r => r.model || model))].join(" + ")} Vision (${pngPages.length} sayfa)`,
     cost,
   };
 }
@@ -480,7 +481,7 @@ async function extractImage(
       const model = getOcrModels().openai;
       const r = await callOpenAIVision(apiKey, model, image.data, image.mimeType, 1, 1);
       return r.success
-        ? { ok: true, text: r.text, modelUsed: `GPT ${model} Vision`, cost: r.cost ?? 0 }
+        ? { ok: true, text: r.text, modelUsed: `GPT ${r.model || model} Vision`, cost: r.cost ?? 0 }
         : engineFail(r.error);
     }
 
@@ -664,12 +665,13 @@ async function callClaude(
         : "";
       if (text.trim().length < 5) return { ok: false, error: "Claude boş yanıt" };
 
+      const identity = recordReply("Evrak okuma", data, model);
       const inputTokens = data.usage?.input_tokens || 0;
       const outputTokens = data.usage?.output_tokens || 0;
       return {
         ok: true,
         text: text.trim(),
-        model,
+        model: identity.model,
         truncated: data.stop_reason !== "end_turn",
         cost: (inputTokens * 3 + outputTokens * 15) / 1_000_000,
       };
@@ -693,7 +695,7 @@ async function callOpenAIVision(
   mimeType: string,
   pageNum: number,
   totalPages: number
-): Promise<{ success: boolean; text: string; cost?: number; error?: string }> {
+): Promise<{ success: boolean; text: string; model?: string; cost?: number; error?: string }> {
   const base64 = imageBuffer.toString("base64");
   const usesCompletionTokens = /^(gpt-5|o1|o3|o4)/.test(model);
 
@@ -759,6 +761,7 @@ async function callOpenAIVision(
       return {
         success: true,
         text,
+        model: recordReply("Evrak okuma", data, model).model,
         cost: (inputTokens * 2.5 + outputTokens * 10) / 1_000_000,
       };
     } catch (e) {

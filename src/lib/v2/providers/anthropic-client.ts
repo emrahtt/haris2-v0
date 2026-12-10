@@ -24,6 +24,8 @@ import { MODEL_REGISTRY, type ModelRole } from "./index";
 
 import {providerContent,type SourcePacket} from "../orchestra/source-packet";
 
+import { identifyModel, type SourceDelivery } from "./model-receipt";
+
 export interface AnthropicMessage {
   role: "user" | "assistant";
   content: string | Array<Record<string,unknown>>;
@@ -65,7 +67,7 @@ export interface AnthropicCallResult {
   cacheHitRate: number; // 0-1, cache okunma oranı
   modelUsed: string;
   stopReason: string;
-  rawResponse: unknown;
+  rawResponse: { response: unknown; sourceDelivery: SourceDelivery };
 }
 
 // Cache boundary threshold — 2048 tokens (Anthropic kuralı)
@@ -209,6 +211,7 @@ export async function callAnthropicOptimized(
       const cacheHitRate =
         totalInputEffective > 0 ? cacheReadTokens / totalInputEffective : 0;
 
+      const identity = identifyModel(data, model.modelId);
       return {
         content: text.trim(),
         usage: {
@@ -220,9 +223,9 @@ export async function callAnthropicOptimized(
         cost: totalCost,
         cacheSavings,
         cacheHitRate,
-        modelUsed: model.displayName,
+        modelUsed: identity.model,
         stopReason: data.stop_reason ?? "end_turn",
-        rawResponse: {response:data,sourceDelivery:{model:model.modelId,accepted:options.evidence?.coverage || []}},
+        rawResponse: {response:data,sourceDelivery:{...identity,accepted:options.evidence?.coverage || []}},
       };
     } catch (e) {
       clearTimeout(tid);

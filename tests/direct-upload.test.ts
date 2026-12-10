@@ -46,7 +46,9 @@ test("21 MiB doğrudan imzalı Supabase alanına gider; tekrar denemede yüklenm
     actions.push("storage");
     return Response.json({ Key: "workspace-documents/u/c/d.pdf" });
   });
-  await uploadCaseFile("c", "d", file, "fast");
-  await uploadCaseFile("c", "d", file, "fast");
+  const stages: string[] = [];
+  await uploadCaseFile("c", "d", file, "fast", stage => stages.push(stage));
+  await uploadCaseFile("c", "d", file, "fast", stage => stages.push(stage));
+  assert.deepEqual(stages, ["uploading", "stored", "stored"]);
   assert.deepEqual(actions, ["prepare", "storage", "finish", "prepare", "finish"]);
 });

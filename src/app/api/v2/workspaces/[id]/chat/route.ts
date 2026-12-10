@@ -1,4 +1,6 @@
 import {buildSourcePacket,evidenceInstructions,type SourcePacket} from "@/lib/v2/orchestra/source-packet";
+import { withModelActivity } from "@/lib/v2/providers/record-activity";
+import type { ModelActivity } from "@/lib/v2/providers/model-receipt";
 import {callEvidenceModel} from "@/lib/v2/providers/evidence-call";
 /**
  * POST /api/v2/workspaces/[id]/chat
@@ -89,6 +91,7 @@ export async function POST(
   });
 
   // Context çekimi (paralel) — Faz 13.6: RAG retrieve de dahil
+  const activity: ModelActivity[] = [];
   const [documents, agentOutputs, allMessages, matterMemory, scratchpad, ragResult] =
     await Promise.all([
       listDocuments(id),
@@ -97,14 +100,14 @@ export async function POST(
       getMatterMemory(id, userId),
       readScratchpad(id, userId),
       // RAG: kullanıcının sorusuna göre matter + global chunks
-      retrieve({
+      withModelActivity(activity, () => retrieve({
         workspaceId: id,
         query: content,
         matterK: 6,
         globalK: 4,
         minSimilarity: 0.55,
         includeGlobal: true,
-      }).catch((err) => {
+      })).catch((err) => {
         console.warn("[chat RAG hata]", err);
         return { matter: [], global: [], query: content, totalHits: 0, durationMs: 0 };
       }),
@@ -113,11 +116,7 @@ export async function POST(
   const ragBlock = formatRetrievalForPrompt(ragResult);
 
   // Rolling summary: 50 mesaj tam + öncesi özet
-  const { summary: chatSummary, recentMessages } = await prepareChatMemory(
-    id,
-    userId,
-    allMessages
-  );
+  const { summary: chatSummary, recentMessages } = await withModelActivity(activity, () => prepareChatMemory(id, userId, allMessages));
 
   // Hedef ajan
   const targetAgentId: AgentId =
@@ -249,15 +248,17 @@ KURALLAR:
         effort: modelInfo.supportsEffort ? "medium" : undefined,
       });
 
+      const receipt = { ...result.rawResponse.sourceDelivery, activity };
+      const messageId = uuid();
       // Yanıtı kaydet
       await saveAgentMessage(id, userId, {
-        id: uuid(),
+        id: messageId,
         from: targetAgentId === "orchestrator" ? "orchestrator" : targetAgentId,
         to: "user",
         round: (ws.current_round || 1) as 1 | 2 | 3,
         timestamp: new Date().toISOString(),
         content: result.content,
-        sourceDelivery:{model:modelInfo.modelId,accepted:packet.coverage},
+        sourceDelivery: receipt,
         type: "agent_chat",
       });
 
@@ -265,6 +266,7 @@ KURALLAR:
       const citedReply = appendFootnotes(result.content, ragResult, documents);
 
       return NextResponse.json({
+        messageId, sourceDelivery: receipt,
         reply: citedReply,
         rawResponse: result.rawResponse,
         tokensUsed: {
@@ -330,19 +332,22 @@ KURALLAR:
     const questionWithHistory=[...historyForApi.map(m=>m.role+" · "+m.content),"user · "+content].join("\n\n");
     const result = await callEvidenceModel(modelInfo,cacheablePrefix,questionWithHistory,packet,ws.preferences.testRun ? 900 : 4000);
     await consumeAiCall(userId,1);
+    const receipt = { ...result.rawResponse.sourceDelivery, activity };
+    const messageId = uuid();
 
     await saveAgentMessage(id, userId, {
-      id: uuid(),
+      id: messageId,
       from: targetAgentId === "orchestrator" ? "orchestrator" : targetAgentId,
       to: "user",
       round: (ws.current_round || 1) as 1 | 2 | 3,
       timestamp: new Date().toISOString(),
       content: result.content,
-        sourceDelivery:{model:modelInfo.modelId,accepted:packet.coverage},
+        sourceDelivery: receipt,
       type: "agent_chat",
     });
 
     return NextResponse.json({
+      messageId, sourceDelivery: receipt,
       reply: appendFootnotes(result.content, ragResult, documents),
       rawResponse: result.rawResponse,
       tokensUsed: result.tokensUsed,
@@ -350,7 +355,7 @@ KURALLAR:
       agent: {
         id: targetAgentId,
         displayName: agent.displayName,
-        model: modelInfo.displayName,
+        model: receipt.model,
       },
       contextStats: {
         documentsTotal: documents.length,

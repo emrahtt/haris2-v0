@@ -8,6 +8,7 @@
 
 import { Annotation } from "@langchain/langgraph";
 import type { AgentId } from "../orchestra/agents";
+import type { ModelActivity, SourceDelivery } from "../providers/model-receipt";
 import type { ConflictRecord, DeliveryGate, LegalClaim, RevisionLog } from "../orchestra/evidence-model";
 
 export type RoundNumber = 1 | 2 | 3;
@@ -25,6 +26,8 @@ export interface VaultDocument {
   extractedText?: string;
   extractedLength?: number;
   storagePath?: string;
+  storageReceipt?: "supabase" | "demo";
+  modelActivity?: ModelActivity[];
   fullTextStored?: boolean;
   visualPages?: number[];
   visualFile?: boolean;
@@ -61,7 +64,7 @@ export interface AgentOutput {
 }
 
 export interface AgentMessage {
-  sourceDelivery?: {model:string;accepted:string[]};
+  sourceDelivery?: SourceDelivery;
   /** Ajan-ajan veya şef-ajan iç diyalog mesajı */
   id: string;
   from: AgentId | "user";

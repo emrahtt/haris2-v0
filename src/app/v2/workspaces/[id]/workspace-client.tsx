@@ -15,8 +15,10 @@ import Link from "next/link";
 import {ReadingOptions,defaultReading,type ReadingChoice} from "@/components/v2/vault/method-picker";
 import {TestFiles} from "@/components/v2/vault/test-files";
 import {VisualSelection} from "@/components/v2/vault/visual-selection";
+import { ModelHistory } from "@/components/v2/workflow/model-history";
+import { deliveryOf, modelLabel, type SourceDelivery } from "@/lib/v2/providers/model-receipt";
 import {CaseHistory} from "@/components/v2/workflow/case-history";
-import {uploadCaseFile,jsonReply} from "@/lib/v2/ingest/upload-client";
+import {uploadCaseFile,jsonReply,uploadStageText} from "@/lib/v2/ingest/upload-client";
 import {ACCEPT,validateFile} from "@/lib/v2/ingest/options";
 import { TabularReviewView } from "@/components/v2/tabular/tabular-review-view";
 import { SharePanel } from "@/components/v2/sharing/share-panel";
@@ -38,6 +40,7 @@ interface ChatMessage {
   content: string;
   timestamp: string;
   rawResponse?: unknown;
+  sourceDelivery?: SourceDelivery;
   citations?: import("@/components/v2/chat/citations-view").Citations;
 }
 
@@ -98,6 +101,7 @@ export function WorkspaceClient({
               ? (m.from as AgentId)
               : undefined,
           content: m.content,
+          sourceDelivery: m.sourceDelivery,
           timestamp: new Date(m.timestamp).toLocaleTimeString("tr-TR", {
             hour: "2-digit",
             minute: "2-digit",
@@ -206,7 +210,7 @@ export function WorkspaceClient({
       for(const f of files){
         let key=pendingKeys.current.get(f);if(!key){key=uuid();pendingKeys.current.set(f,key);}
         setNotice("Yükleniyor · "+f.name);
-        await uploadCaseFile(workspaceId,key,f,choice.method);
+        await uploadCaseFile(workspaceId, key, f, choice.method, stage => setNotice(f.name + " · " + uploadStageText[stage]));
         remaining.shift();
       }
       setNotice(files.length+" belge kaydedildi.");
@@ -305,6 +309,7 @@ export function WorkspaceClient({
         }));
         break;
       case "agent_error":
+        setAgentOutputs(prev => prev.map(o => o.status === "running" && o.agentId === event.agentId && o.round === event.round ? { ...o, status: "error" } : o));
         setNotice(String(event.agentId)+" · "+String(event.message));
         break;
       case "agent_start":
@@ -540,6 +545,13 @@ export function WorkspaceClient({
       if (!res.ok) throw new Error(`Chat hata (${res.status})`);
       const data = await res.json();
       const targetAgent = (mentionedAgents[0] ?? null) as AgentId | null;
+      if (data.sourceDelivery) {
+        setAgentMessages(prev => [...prev, {
+          id: data.messageId, from: targetAgent || "orchestrator", to: "user",
+          round: (workspace.current_round || 1) as RoundNumber, timestamp: new Date().toISOString(),
+          content: data.reply, type: "agent_chat", sourceDelivery: data.sourceDelivery,
+        }]);
+      }
       // Memory panel refresh trigger (AI yeni bilgi eklemiş olabilir)
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("haris:memory-refresh"));
@@ -555,6 +567,7 @@ export function WorkspaceClient({
             hour: "2-digit",
             minute: "2-digit",
           }),
+          sourceDelivery: data.sourceDelivery,
           rawResponse: data.rawResponse,
           citations: data.citations,
         },
@@ -586,11 +599,12 @@ export function WorkspaceClient({
       alert(`${agent.emoji} ${agent.displayName}\nHenüz çalışmadı.`);
       return;
     }
+    const receipt = deliveryOf(output.rawResponse);
     const ham = output.rawResponse
       ? `\n\n🔍 HAM YANIT:\n${JSON.stringify(output.rawResponse, null, 2).slice(0, 600)}`
       : "";
     alert(
-      `${agent.emoji} ${agent.displayName}\nModel: ${agent.modelRole}\nDurum: ${output.status}\nToken: ${
+      `${agent.emoji} ${agent.displayName}\nModel: ${receipt ? modelLabel(receipt) : "Henüz model kaydı yok"}\nDurum: ${output.status}\nToken: ${
         output.tokensUsed?.input ?? 0
       } in / ${output.tokensUsed?.output ?? 0} out\nMaliyet: $${
         output.cost?.toFixed(4) ?? "0"
@@ -734,9 +748,7 @@ export function WorkspaceClient({
           </div></details>
         {notice && <p role="status" className="text-amber-200 text-sm">{notice}</p>}
         {retryFiles.length>0 && <button disabled={uploadBusy} onClick={()=>uploadFiles(retryFiles)}>Kalan dosyaları yeniden dene ({retryFiles.length})</button>}
-        {(agentMessages.some(m=>m.sourceDelivery) || agentOutputs.some(o=>(o.rawResponse as {sourceDelivery?:unknown})?.sourceDelivery)) && <details className="text-sm"><summary>Hangi model hangi evrakı aldı?</summary>
-         {agentOutputs.map((o,i)=>{const receipt=(o.rawResponse as {sourceDelivery?:{model:string;accepted:string[]}})?.sourceDelivery;
-          return receipt && <div key={i} className="my-2"><strong>{receipt.model} · {o.agentId} · Tur {o.round}</strong><ul>{receipt.accepted.map((v,j)=><li key={j}>{v}</li>)}</ul></div>;})}{agentMessages.filter(m=>m.sourceDelivery).map(m=><div key={m.id}><strong>{m.sourceDelivery?.model} · Sohbet</strong><ul>{m.sourceDelivery?.accepted.map((line,i)=><li key={i}>{line}</li>)}</ul></div>)}</details>}
+        <ModelHistory documents={documents} outputs={agentOutputs} messages={agentMessages} />
       </section>
       <CaseHistory id={workspaceId} busy={uploadBusy||isOrchestrating}/>
       <ThreePanelLayout

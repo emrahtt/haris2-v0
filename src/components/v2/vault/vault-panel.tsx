@@ -27,17 +27,17 @@ const STATUS_CONFIG: Record<
 > = {
   uploading: { label: "Yükleniyor…", color: "text-slate-400" },
   extracting: {
-    label: "🤖 AI okuyor…",
+    label: "Evrak okunuyor…",
     color: "text-sky-300",
     bgColor: "bg-sky-500/5",
   },
   classifying: {
-    label: "🧠 AI sınıflıyor…",
+    label: "Belge türü belirleniyor…",
     color: "text-violet-300",
     bgColor: "bg-violet-500/5",
   },
-  ready: { label: "✓ Hazır", color: "text-emerald-300" },
-  error: { label: "✗ Hata", color: "text-rose-300", bgColor: "bg-rose-500/5" },
+  ready: { label: "✓ Analize hazır", color: "text-emerald-300" },
+  error: { label: "İşleme tamamlanamadı", color: "text-rose-300", bgColor: "bg-rose-500/5" },
 };
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -180,7 +180,7 @@ export function VaultPanel({
                         </div>
                       </div>
                       <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition">
-                        {(doc.status === "error" || (["extracting","classifying"].includes(doc.status) && Date.parse(doc.updatedAt||doc.uploadedAt)<Date.now()-360_000) || doc.extractionMethod === "original" || (!doc.fullTextStored && (doc.extractedLength ?? doc.extractedText?.length)===100000)) && onRetryDocument && (
+                        {(doc.status === "error" || (doc.status === "uploading" && !!doc.storageReceipt) || (["extracting","classifying"].includes(doc.status) && Date.parse(doc.updatedAt||doc.uploadedAt)<Date.now()-360_000) || doc.extractionMethod === "original" || (!doc.fullTextStored && (doc.extractedLength ?? doc.extractedText?.length)===100000)) && onRetryDocument && (
                           <button
                             type="button"
                             onClick={(e) => handleRetry(e, doc.id)}
@@ -218,7 +218,11 @@ export function VaultPanel({
                       </span>
                     </div>
 
-                    {/* AI Rozeti (model kullanıldıysa) */}
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {doc.storageReceipt === "supabase" ? "Supabase’e yüklendi" : doc.storageReceipt === "demo"
+                        ? "Yerel deneme deposu" : doc.status === "uploading" ? "Depo onayı bekleniyor" : "Depo onayı kaydedilmemiş"}
+                    </p>
+                    {/* Okuma sonucu */}
                     {doc.modelUsed && (
                       <div className="mt-1 flex items-center gap-1 flex-wrap">
                         <span
@@ -229,7 +233,7 @@ export function VaultPanel({
                               : "border-slate-500/30 bg-slate-500/10 text-slate-400"
                           }`}
                         >
-                          🤖 {doc.modelUsed}
+                          Okuma · {doc.modelUsed}
                         </span>
                         {doc.extractionCost !== undefined &&
                           doc.extractionCost > 0 && (

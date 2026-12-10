@@ -419,8 +419,14 @@ export async function updateDocument(
     extractionMethod: patch.extractionMethod, modelUsed: patch.modelUsed,
     extractionCost: patch.extractionCost, extractionDurationMs: patch.extractionDurationMs,
     fullTextStored: patch.fullTextStored, recommendedVisualPages: patch.recommendedVisualPages,
-    warnings: patch.warnings,
+    warnings: patch.warnings, modelActivity: patch.modelActivity, storageReceipt: patch.storageReceipt,
   };
+  else if (patch.storageReceipt) {
+    const { data } = await supabase.from("workspace_documents").select("extraction_meta")
+      .eq("workspace_id", workspaceId).eq("id", docId).single().throwOnError();
+    dbPatch.extraction_meta = { ...data?.extraction_meta, storageReceipt: patch.storageReceipt,
+      ...(patch.modelActivity && { modelActivity: patch.modelActivity }) };
+  }
   if (patch.visualPages !== undefined) dbPatch.visual_pages = patch.visualPages;
   if (patch.visualFile !== undefined) dbPatch.visual_file = patch.visualFile;
   await supabase
@@ -454,7 +460,7 @@ export async function deleteDocument(
 
 function mapDbDocToVault(d: Record<string, unknown>): VaultDocument {
   return {
-    ...(d.extraction_meta as Pick<VaultDocument, "modelUsed" | "extractionMethod" | "fullTextStored" | "recommendedVisualPages" | "warnings"> ?? {}),
+    ...(d.extraction_meta as Pick<VaultDocument, "storageReceipt" | "modelActivity" | "modelUsed" | "extractionMethod" | "fullTextStored" | "recommendedVisualPages" | "warnings"> ?? {}),
     storagePath: (d.storage_path as string) ?? undefined,
     visualPages: (d.visual_pages as number[]) ?? undefined,
     visualFile: (d.visual_file as boolean) ?? undefined,
@@ -515,11 +521,7 @@ export async function saveAgentOutput(
 ): Promise<void> {
   if (shouldUseDemoStore(userId)) {
     const list = DEMO_STORE.agentOutputs.get(workspaceId) ?? [];
-    const idx = list.findIndex(
-      (o) => o.agentId === output.agentId && o.round === output.round
-    );
-    if (idx >= 0) list[idx] = output;
-    else list.push(output);
+    list.push(output);
     DEMO_STORE.agentOutputs.set(workspaceId, list);
     return;
   }

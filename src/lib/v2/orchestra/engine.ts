@@ -532,6 +532,7 @@ export async function runOrchestra(
       "\n\n" +
       buildSynthesisPrompt(ctx, round1Outputs, analyzers);
     const result = await callAgent("dilekce_editoru", {
+      operation: "Dilekçe taslağı",
       prompt: synthesisPrompt,
       ctx,
       maxTokens: 16000,
@@ -587,7 +588,7 @@ export async function runOrchestra(
 
     try {
       const qcPrompt = `Aşağıdaki dilekçeyi bir hukuk bürosunun son kalite kapısı gibi değerlendir.\n\n${petitionMarkdown}\n\nHer paragraf için JSON üret: index, category (gerekli|nüans|doldurma), score (0-100), reason, warnings. Ayrıca summary içinde kalite_skoru, factualAccuracy, legalCorrectness, evidenceCompleteness, persuasivenessScore, criticalIssues ve deliveryStatus alanlarını ver.\n\nZORUNLU: Belge/kanun/içtihat dayanağı olmayan maddi iddiaları kritik sorun olarak işaretle. Doğrulanmamış kararları doğrulanmış gösterme.`;
-      const result = await callAgent("kalite_kontrol", { prompt: qcPrompt, ctx, jsonMode: true });
+      const result = await callAgent("kalite_kontrol", { operation: "Kalite kontrolü " + iteration, prompt: qcPrompt, ctx, jsonMode: true });
       try {
         qualityReport = JSON.parse(result.content);
       } catch {
@@ -618,6 +619,7 @@ export async function runOrchestra(
 
       emit({ type: "analysis_stage", stage: "revision", message: `İterasyon ${iteration} başarısız: editör taslağı kanıt ve red-team bulgularına göre yeniden yazıyor.` });
       const revision = await callAgent("dilekce_editoru", {
+        operation: "Dilekçe revizyonu " + iteration,
         prompt: `${buildSynthesisPrompt(ctx, round1Outputs, analyzers)}\n\n## ÖNCEKİ TASLAK\n${petitionMarkdown}\n\n## KALİTE RAPORU\n${JSON.stringify(qualityReport)}\n\n## ZORUNLU REVİZYON\nSadece doğrulanabilir iddiaları koru. Her maddi iddiayı belge/sayfa, kanun veya doğrulanmış içtihatla bağla. Kritik sorunları gider. Belirsiz kalanları açıkça [AVUKAT İNCELEMESİ] işaretiyle belirt.`,
         ctx,
         maxTokens: 16000,
@@ -688,6 +690,7 @@ async function callAgent(
   agentId: AgentId,
   opts: {
     prompt: string;
+    operation?: string;
     ctx: OrchestraContext;
     maxTokens?: number;
     jsonMode?: boolean;
@@ -699,7 +702,10 @@ async function callAgent(
   const packet = opts.ctx.evidence;
   if (!packet) throw Error("Belge kapsamı hazırlanamadı.");
   const max = opts.ctx.preferences.testRun ? Math.min(opts.maxTokens || 4000, 900) : opts.maxTokens ?? 4000;
-  return callEvidenceModel(modelInfo, agent.systemPrompt,opts.prompt,packet,max,opts.ctx.preferences.cacheEvidence,opts.jsonMode);
+  const result = await callEvidenceModel(modelInfo, agent.systemPrompt, opts.prompt, packet, max, opts.ctx.preferences.cacheEvidence, opts.jsonMode);
+  return { ...result, rawResponse: { ...result.rawResponse, sourceDelivery: {
+    ...result.rawResponse.sourceDelivery, operation: opts.operation || agent.displayName,
+  } } };
 }
 
 function summarizeRound1(

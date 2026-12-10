@@ -25,6 +25,7 @@ import {
   type ExtractionMethod,
 } from "@/lib/v2/ingest/options";
 import { processDocument } from "@/lib/v2/ingest/process-document";
+import { isDemoMode } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 import { assertUserCanUseAi } from "@/lib/billing/gate";
 
@@ -57,15 +58,17 @@ async function finish(
     !["uploading", "error"].includes(doc.status)
   )
     return reply("Belge işleniyor. Durumu yenileyin.", 409);
-  if (method !== "fast" && ws.preferences?.evidenceMode !== "originals") {
-    const quota = await assertUserCanUseAi(ws.user_id, 1);
-    if (!quota.allowed) return reply(quota.reason || "Kullanım hakkı doldu.", 402);
-  }
   const path = doc.storagePath ?? documentPath(ws.user_id, ws.id, doc.id, doc.filename);
   if (!path.startsWith(ws.user_id + "/" + ws.id + "/"))
     return reply("Asıl evrak bu davaya ait değil.", 409);
   const bytes = data ?? (await readOriginal(ws.user_id, path));
   if (bytes.length !== doc.sizeBytes) return reply("Yüklenen dosya boyutu eşleşmedi.");
+  if (!doc.storageReceipt)
+    await updateDocument(ws.id, doc.id, { storageReceipt: isDemoMode ? "demo" : "supabase" });
+  if (method !== "fast" && ws.preferences?.evidenceMode !== "originals") {
+    const quota = await assertUserCanUseAi(ws.user_id, 1);
+    if (!quota.allowed) return reply(quota.reason || "Kullanım hakkı doldu.", 402);
+  }
   if (!(await claimDocument(ws.id, doc.id, doc.status)))
     return reply("Belge başka bir istekte işleniyor.", 409);
   await processDocument(ws, doc, bytes, method);

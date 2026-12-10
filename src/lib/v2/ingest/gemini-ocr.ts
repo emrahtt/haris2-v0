@@ -11,6 +11,7 @@
  * - Model yeni parametreleri (thinkingLevel, mediaResolution) desteklemiyorsa sade istekle tekrar dener
  */
 
+import { recordReply } from "../providers/record-activity";
 import { getOcrModels } from "./ocr-config";
 
 const INLINE_LIMIT_BYTES = 14 * 1024 * 1024;
@@ -177,7 +178,7 @@ async function callModel(
       return {
         ok: true,
         text,
-        model,
+        model: recordReply("Evrak okuma", data, model).model,
         truncated: finishReason !== "STOP",
         cost: (inputTokens * inputRate + outputTokens * outputRate) / 1_000_000,
       };

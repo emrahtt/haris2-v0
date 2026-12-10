@@ -6,6 +6,7 @@
  * Token maliyeti sabit kalır.
  */
 
+import { recordActivity, recordReply } from "../providers/record-activity";
 import { getChatSummary, upsertChatSummary } from "./db";
 import type { ChatSummary } from "./types";
 import type { AgentMessage } from "../state/workspace-state";
@@ -93,6 +94,7 @@ async function summarizeMessages(
       : !!process.env.OPENAI_API_KEY;
 
   if (!hasKey) {
+    recordActivity("Sohbet özeti", { model: "Son mesajlardan alıntı", modelSource: "local" });
     // Demo mode fallback: basit metin
     return messages
       .slice(-5)
@@ -169,6 +171,7 @@ SADECE özet metnini döndür.`;
           .map((c: { text: string }) => c.text)
           .join("\n")
       : "";
+    if (text.trim()) recordReply("Sohbet özeti", data, model);
     return text.trim();
   }
 
@@ -200,5 +203,7 @@ SADECE özet metnini döndür.`;
 
   if (!res.ok) throw new Error(`OpenAI ${res.status}`);
   const data = await res.json();
-  return data.choices?.[0]?.message?.content ?? "";
+  const text = data.choices?.[0]?.message?.content ?? "";
+  if (text.trim()) recordReply("Sohbet özeti", data, model);
+  return text;
 }

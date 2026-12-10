@@ -7,6 +7,7 @@
  *   - Auto-detect prefix
  */
 
+import { recordActivity, recordReply } from "../providers/record-activity";
 import { AGENTS } from "../orchestra/agents";
 import { MODEL_REGISTRY } from "../providers";
 
@@ -121,6 +122,7 @@ async function callAnthropic(
   const jsonStr = jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : text;
 
   const parsed = JSON.parse(jsonStr);
+  recordReply("Belge sınıflandırma", data, modelId);
   return normalizeResult(parsed);
 }
 
@@ -161,8 +163,9 @@ async function callOpenAI(
   }
 
   const data = await res.json();
-  const raw = data.choices?.[0]?.message?.content ?? "{}";
+  const raw = data.choices?.[0]?.message?.content;
   const parsed = JSON.parse(raw);
+  recordReply("Belge sınıflandırma", data, modelId);
   return normalizeResult(parsed);
 }
 
@@ -190,6 +193,7 @@ function mockClassify(
   filename: string,
   text: string
 ): ClassificationResult {
+  recordActivity("Belge sınıflandırma", { model: "Dosya adı kuralları", modelSource: "local" });
   const lower = filename.toLowerCase();
   let category = "diğer";
   if (lower.includes("şikayet") || lower.includes("dava dilekçe"))

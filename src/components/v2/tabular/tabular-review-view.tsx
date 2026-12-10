@@ -8,6 +8,7 @@
  */
 
 import { useState,useEffect } from "react";
+import { modelLabel, type SourceDelivery } from "@/lib/v2/providers/model-receipt";
 import {jsonReply} from "@/lib/v2/ingest/upload-client";
 import type { VaultDocument } from "@/lib/v2/state/workspace-state";
 
@@ -26,7 +27,7 @@ interface TabularCell {
 interface TabularReview {
   columns: TabularColumn[];
   rows: Record<string, Record<string, TabularCell>>;
-  deliveries?:{model:string;accepted:string[]}[];
+  deliveries?: SourceDelivery[];
 }
 
 interface Props {
@@ -118,7 +119,7 @@ export function TabularReviewView({ workspaceId, documents, onClose }: Props) {
           işaretlenir.
         </div>
 
-        {review?.deliveries?.length ? <details className="my-2 text-xs"><summary>Gönderilen belgeler</summary>{review.deliveries.map((r,i)=><p key={i}>{r.model} · {r.accepted.join(", ")}</p>)}</details> : null}
+        {review?.deliveries?.length ? <details className="my-2 text-xs"><summary>Tablo incelemesinde kullanılan modeller ve evraklar</summary>{review.deliveries.map((r,i)=><p key={i}>{modelLabel(r)} · {r.accepted.join(", ")}</p>)}</details> : null}
       {/* Kolon yönetimi */}
         <div className="mb-4 p-3 rounded-lg border border-white/10 bg-white/[0.02]">
           <div className="text-[10px] uppercase tracking-widest text-slate-500 mb-2">

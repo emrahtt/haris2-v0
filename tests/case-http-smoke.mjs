@@ -37,7 +37,9 @@ provider.on("request", async (req, res) => {
       "Kurgusal rapor.\n## Görsel bulgular\n[deneme.pdf, s. 2] Kartta iki daire.\n[deneme.jpg, s. 1] İki daire.\n[deneme.tiff, s. 2] Bir daire.\n[deneme.docx, " +
       word +
       "] İki daire.\n## Metin ve görsel çelişkileri\n[deneme.jpg, s. 1] Metin üç, görsel iki daire gösterir.";
-  } else if (!files.length)
+  } else if (prompt.includes("kartSorusu"))
+    answer = JSON.stringify({ kartSorusu: { value: "Sentetik kart", confidence: "high" } });
+  else if (!files.length)
     answer = JSON.stringify({
       category: "diğer",
       summary: "Sentetik kart.",
@@ -49,6 +51,7 @@ provider.on("request", async (req, res) => {
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(
     JSON.stringify({
+      model: "sentetik-yanit-surumu",
       stop_reason: "end_turn",
       content: [{ type: "text", text: answer }],
       usage: { input_tokens: 10, output_tokens: 8 },
@@ -167,7 +170,17 @@ try {
   }
   let state = await request(path);
   assert.equal(state.documents.length, 6);
-  assert.ok(state.documents.every((d) => d.status === "ready"));
+  assert.ok(state.documents.every((d) => d.status === "ready" && d.storageReceipt === "demo"));
+  const textDoc = state.documents.find(d => d.filename === "deneme.txt");
+  assert.ok(textDoc.modelActivity.some(a => a.operation === "Evrak okuma" && a.modelSource === "local"));
+  assert.ok(textDoc.modelActivity.some(a => a.operation === "Belge sınıflandırma" && a.model === "sentetik-yanit-surumu"));
+  const chat = await request(path + "/chat", { content: "Sentetik kartı kısaca açıkla." });
+  assert.equal(chat.sourceDelivery.model, "sentetik-yanit-surumu");
+  assert.equal((await request(path)).agentMessages.find(m => m.id === chat.messageId).sourceDelivery.modelSource, "response");
+  const table = await request(path + "/tabular", { columns: [{ id: "kartSorusu", question: "Kartta ne var?" }] });
+  assert.equal(table.review.deliveries.length, 6);
+  assert.ok((await request(path + "/tabular")).review.deliveries.every(d => d.model === "sentetik-yanit-surumu"));
+  calls.length = 0;
   await request(path, { preferences: { checkpointMode: "always_ask" } }, "PATCH");
   async function run(endpoint, body) {
     const r = await appFetch(url + path + endpoint, {
@@ -204,8 +217,12 @@ try {
   assert.equal(state.workspace.orchestration_status, "completed");
   const delivered = state.agentOutputs.filter((o) => o.rawResponse?.sourceDelivery);
   assert.ok(delivered.length >= 3);
+  assert.ok(delivered.every(o => o.rawResponse.sourceDelivery.model === "sentetik-yanit-surumu"));
+  assert.ok(delivered.some(o => o.rawResponse.sourceDelivery.operation === "Dilekçe taslağı"));
+  assert.ok(delivered.some(o => o.rawResponse.sourceDelivery.operation === "Kalite kontrolü 1"));
   assert.ok(delivered.every((o) => o.rawResponse.sourceDelivery.accepted.length === 6));
-  assert.ok(calls.every((files) => files.includes("document") && files.includes("image")));
+  assert.ok(calls.length && calls.every((files) => files.includes("document") && files.includes("image")));
+  assert.ok(delivered.every(o => o.rawResponse.sourceDelivery.modelSource === "response"));
   assert.ok(
     second.some((e) => e.type === "delivery_gate" && e.gate.status === "approved"),
     JSON.stringify(second.filter((e) => e.type === "delivery_gate")),

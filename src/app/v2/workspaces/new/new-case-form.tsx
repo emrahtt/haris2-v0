@@ -19,7 +19,7 @@ import {
   type ReadingChoice,
 } from "@/components/v2/vault/method-picker";
 import { TestFiles } from "@/components/v2/vault/test-files";
-import { jsonReply, uploadCaseFile } from "@/lib/v2/ingest/upload-client";
+import { jsonReply, uploadCaseFile, uploadStageText, type UploadStage } from "@/lib/v2/ingest/upload-client";
 import { readDraft, writeDraft } from "@/lib/v2/ingest/draft-store";
 import { ACCEPT, validateFile } from "@/lib/v2/ingest/options";
 interface Draft {
@@ -35,6 +35,7 @@ interface PendingFile {
   id: string;
   file: File;
   status: "queued" | "uploading" | "ready" | "error";
+  stage?: UploadStage;
 }
 
 const QUICK_START_OPTIONS = [
@@ -196,7 +197,15 @@ export function NewCaseForm({ userId }: { userId: string }) {
         );
       for (const item of files.filter((f) => f.status !== "ready")) {
         setProgress(item.file.name + " yükleniyor…");
-        await uploadCaseFile(target, item.id, item.file, reading.method);
+        try {
+          await uploadCaseFile(target, item.id, item.file, reading.method, stage => {
+            setProgress(item.file.name + " · " + uploadStageText[stage]);
+            setFiles(prev => prev.map(f => f.id === item.id ? { ...f, status: "uploading", stage } : f));
+          });
+        } catch (error) {
+          setFiles(prev => prev.map(f => f.id === item.id ? { ...f, status: "error" } : f));
+          throw error;
+        }
         setFiles((prev) => prev.map((f) => (f.id === item.id ? { ...f, status: "ready" } : f)));
       }
       finished.current = true;
@@ -317,6 +326,7 @@ export function NewCaseForm({ userId }: { userId: string }) {
         <div className="text-sm text-slate-400 mb-4">
           PDF · Word · UDF · JPG · TIFF · TXT — dosya başına 50 MiB
         </div>
+        <p className="mb-3 text-xs text-slate-400">Dosyaları seçip “Yeni dava aç” düğmesine basın. Yükleme durumunu her evrakın yanında görebilirsiniz.</p>
         <label className="inline-block">
           <input
             type="file"
@@ -347,7 +357,11 @@ export function NewCaseForm({ userId }: { userId: string }) {
                 <div className="flex-1 min-w-0">
                   <div className="text-sm truncate">
                     {f.file.name}
-                    {f.status === "ready" ? " · kaydedildi" : ""}
+                    <span className="block text-xs text-slate-400">
+                      {f.status === "ready" ? "İşleme tamamlandı"
+                        : f.status === "error" ? (f.stage === "stored" ? "Supabase’e yüklendi · işlem sonucu alınamadı" : "İşlem sonucu alınamadı")
+                        : f.stage ? uploadStageText[f.stage] : "Seçildi · yükleme bekliyor"}
+                    </span>
                   </div>
                   <div className="text-xs text-slate-500">{(f.file.size / 1024).toFixed(1)} KB</div>
                 </div>
@@ -371,7 +385,7 @@ export function NewCaseForm({ userId }: { userId: string }) {
       )}
 
       {progress && (
-        <div className="mb-4 p-4 rounded-lg border border-[#C9A961]/30 bg-[#C9A961]/10 text-sm text-[#C9A961]">
+        <div role="status" className="mb-4 p-4 rounded-lg border border-[#C9A961]/30 bg-[#C9A961]/10 text-sm text-[#C9A961]">
           <span className="inline-block animate-spin mr-2">⟳</span>
           {progress}
         </div>

@@ -53,6 +53,7 @@ for (const effort of ["high", "xhigh", "max"]) {
       headers: {
         "content-type": "application/json",
         "x-api-key": key,
+        authorization: "Bearer " + key,
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
@@ -61,9 +62,23 @@ for (const effort of ["high", "xhigh", "max"]) {
       }),
     });
     if (!response.ok) {
-      await response.body?.cancel();
-      console.log("SONNET_EVAL " + JSON.stringify({ effort, http: response.status, ms: Date.now() - start }));
-      if ([401, 403, 429].includes(response.status)) break;
+      const errorBody = (await response.text()).slice(0, 8000);
+      let parsed;
+      try { parsed = JSON.parse(errorBody); } catch {}
+      const description = String(parsed?.error?.message ?? parsed?.message ?? "");
+      const diagnostic = /model.{0,100}(not found|not available|not supported|does not exist|unavailable|access)|no available (channel|model)/i.test(description)
+        ? "model_unavailable"
+        : /group|channel|route|pool/i.test(description)
+          ? "group_or_routing"
+          : /api.?key|token|auth|credential/i.test(description)
+            ? "authentication"
+            : /effort|thinking|output_config/i.test(description)
+              ? "reasoning_parameter"
+              : /balance|quota|credit/i.test(description)
+                ? "balance_or_quota"
+                : parsed ? "json_error" : "non_json_error";
+      console.log("SONNET_EVAL " + JSON.stringify({ effort, http: response.status, diagnostic, ms: Date.now() - start }));
+      if ([401, 403, 404, 429].includes(response.status)) break;
       continue;
     }
     const data = await response.json();

@@ -50,7 +50,7 @@ export async function generateTabularReview(
     const prompt = columns.map(c=>c.id+" — "+c.question).join("\n");
     const result = await callEvidenceModel(MODEL_REGISTRY.quick,
       "Her sütun kodu için value, sourceRef ve confidence içeren JSON nesnesi ver. Dosya ve sayfa göster. Bilinmeyeni belirt.",
-      prompt,packet,ws.preferences.testRun ? 900 : 3000,ws.preferences.cacheEvidence,true);
+      prompt,packet,ws.preferences.testRun ? 900 : 3000,ws.preferences.cacheEvidence,true,ws.preferences.testRun);
     deliveries.push(result.rawResponse.sourceDelivery);
     const parsed = JSON.parse(result.content.replace(/^`{3}(?:json)?\s*|\s*`{3}$/g,""));
     rows[doc.id] = {};

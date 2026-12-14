@@ -30,7 +30,6 @@ export interface ModelInfo {
   costPer1MCacheWrite?: number;
   costPer1MCacheRead?: number;
   supportsCaching: boolean;
-  supportsEffort: boolean;
 }
 
 export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
@@ -45,7 +44,6 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
     costPer1MCacheWrite: 5,
     costPer1MCacheRead: 0.2,
     supportsCaching: true,
-    supportsEffort: false,
   },
   analyzer: {
     role: "analyzer",
@@ -58,7 +56,6 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
     costPer1MCacheWrite: 5,
     costPer1MCacheRead: 0.2,
     supportsCaching: true,
-    supportsEffort: false,
   },
   // YENİ: Karşı Argüman için farklı model (Adversarial Diversity)
   opposition: {
@@ -70,7 +67,6 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
     costPer1MInput: 5,
     costPer1MOutput: 15,
     supportsCaching: false,
-    supportsEffort: false,
   },
   drafter: {
     role: "drafter",
@@ -83,7 +79,6 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
     costPer1MCacheWrite: 5,
     costPer1MCacheRead: 0.2,
     supportsCaching: true,
-    supportsEffort: false,
   },
   quick: {
     role: "quick",
@@ -96,7 +91,6 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
     costPer1MCacheWrite: 2.5,
     costPer1MCacheRead: 0.1,
     supportsCaching: true,
-    supportsEffort: false,
   },
   vision: {
     role: "vision",
@@ -107,7 +101,6 @@ export const MODEL_REGISTRY: Record<ModelRole, ModelInfo> = {
     costPer1MInput: 4,
     costPer1MOutput: 20,
     supportsCaching: false,
-    supportsEffort: false,
   },
 };
 

@@ -1,4 +1,5 @@
 import { identifyModel } from "./model-receipt";
+import { anthropicEffortConfig } from "./anthropic-effort";
 import type { ModelInfo } from "./index";
 import {
   providerContent,
@@ -21,16 +22,20 @@ export async function callEvidenceModel(
   maxTokens: number,
   cache = false,
   json = false,
+  testRun = false,
 ) {
   if (info.provider === "openai" && packet.nativeWord?.length) {
     return callOpenAINativeWord(info, system, question, packet, maxTokens, json);
   }
   const blocks = providerContent(info.provider, packet, question, cache);
+  const reasoning = info.provider === "anthropic"
+    ? anthropicEffortConfig(info.modelId, info.role, maxTokens, testRun)
+    : undefined;
   const args = [
     info.modelId,
     system + "\n" + evidenceInstructions,
     blocks,
-    maxTokens,
+    reasoning?.maxTokens ?? maxTokens,
     info.costPer1MInput,
     info.costPer1MOutput,
   ] as const;
@@ -40,6 +45,7 @@ export async function callEvidenceModel(
           ...args,
           info.costPer1MCacheWrite ?? info.costPer1MInput * 1.25,
           info.costPer1MCacheRead ?? info.costPer1MInput * 0.1,
+          reasoning?.fields ?? {},
         )
       : await callOpenAI(...args, json);
   if (!result.content?.trim()) throw Error(info.modelId + " boş yanıt verdi.");
@@ -47,7 +53,7 @@ export async function callEvidenceModel(
     ...result,
     rawResponse: {
       response: result.rawResponse,
-      sourceDelivery: { ...identifyModel(result.rawResponse, info.modelId), accepted: packet.coverage },
+      sourceDelivery: { ...identifyModel(result.rawResponse, info.modelId), requestedEffort: reasoning?.effort, accepted: packet.coverage },
     },
   };
 }
@@ -113,6 +119,7 @@ async function callAnthropic(
   costOut: number,
   cacheWriteRate: number,
   cacheReadRate: number,
+  reasoningFields: Record<string, unknown>,
 ): Promise<CallAgentResult> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw Error(model + " için sağlayıcı anahtarı bağlı değil; belge gönderilmedi.");
@@ -130,6 +137,7 @@ async function callAnthropic(
     body: JSON.stringify({
       model,
       max_tokens: maxTokens,
+      ...reasoningFields,
       system,
       messages: [{ role: "user", content: user }],
     }),

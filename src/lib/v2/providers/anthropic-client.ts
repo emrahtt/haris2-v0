@@ -17,6 +17,7 @@
  */
 
 import { MODEL_REGISTRY, type ModelRole } from "./index";
+import { anthropicEffortConfig, type AnthropicEffort } from "./anthropic-effort";
 
 // ─────────────────────────────────────────────────────────
 // TYPES
@@ -48,8 +49,9 @@ export interface AnthropicCallOptions {
   /** Konuşma geçmişi (varsa) — cache dışı, dinamik */
   conversationHistory?: AnthropicMessage[];
   maxTokens?: number;
-  /** Fable 5 için: "low" | "medium" | "high" */
-  effort?: "low" | "medium" | "high";
+  /** Belirtilmezse rolün HARIS_*_EFFORT ayarı kullanılır. */
+  effort?: AnthropicEffort;
+  testRun?: boolean;
   /** Temperature (opsiyonel) */
   temperature?: number;
 }
@@ -91,7 +93,9 @@ export async function callAnthropicOptimized(
     process.env.ANTHROPIC_BASE_URL?.replace(/\/$/, "") ||
     "https://api.anthropic.com";
 
-  const maxTokens = options.maxTokens ?? 4000;
+  const reasoning = anthropicEffortConfig(
+    model.modelId, options.role, options.maxTokens ?? 4000, options.testRun, options.effort,
+  );
 
   // Cache boundary kararı — prefix yeterince uzun mu?
   const prefixTokenEstimate = Math.ceil(
@@ -122,17 +126,14 @@ export async function callAnthropicOptimized(
     { role: "user", content: options.evidence ? providerContent("anthropic",options.evidence,options.userMessage,options.cacheEvidence) : options.userMessage },
   ];
 
-  // Effort parameter (sadece Fable 5)
-  const effort = model.supportsEffort ? options.effort ?? "medium" : undefined;
-
   const body: Record<string, unknown> = {
     model: model.modelId,
-    max_tokens: maxTokens,
+    max_tokens: reasoning.maxTokens,
+    ...reasoning.fields,
     system: systemContent,
     messages,
   };
-  if (options.temperature !== undefined) body.temperature = options.temperature;
-  if (effort) body.output_config = { effort };
+  if (!reasoning.effort && options.temperature !== undefined) body.temperature = options.temperature;
 
   // 3x retry with exponential backoff
   const maxRetries = 3;
@@ -225,7 +226,7 @@ export async function callAnthropicOptimized(
         cacheHitRate,
         modelUsed: identity.model,
         stopReason: data.stop_reason ?? "end_turn",
-        rawResponse: {response:data,sourceDelivery:{...identity,accepted:options.evidence?.coverage || []}},
+        rawResponse: {response:data,sourceDelivery:{...identity,requestedEffort:reasoning.effort,accepted:options.evidence?.coverage || []}},
       };
     } catch (e) {
       clearTimeout(tid);

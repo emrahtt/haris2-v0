@@ -1,3 +1,5 @@
+import type { AnthropicEffort } from "./anthropic-effort";
+
 export interface ModelIdentity {
   model: string;
   modelSource: "response" | "request" | "local" | "service";
@@ -12,6 +14,7 @@ export interface SourceDelivery {
   model: string;
   modelSource?: ModelIdentity["modelSource"];
   accepted: string[];
+  requestedEffort?: AnthropicEffort;
   activity?: ModelActivity[];
 }
 
@@ -30,11 +33,12 @@ export function deliveryOf(raw: unknown): SourceDelivery | undefined {
   return receipt.modelSource ? receipt : { ...receipt, ...identifyModel(r?.response, receipt.model) };
 }
 
-export function modelLabel(identity: Pick<SourceDelivery, "model" | "modelSource">): string {
+export function modelLabel(identity: Pick<SourceDelivery, "model" | "modelSource" | "requestedEffort">): string {
+  const model = identity.model + (identity.requestedEffort ? " · istenen seviye: " + identity.requestedEffort.toUpperCase() : "");
   switch (identity.modelSource) {
-    case "response": return identity.model;
-    case "local": return identity.model + " · yerel işlem";
-    case "service": return identity.model + " · OCR hizmeti";
-    default: return identity.model + " · istekteki model adı";
+    case "response": return model;
+    case "local": return model + " · yerel işlem";
+    case "service": return model + " · OCR hizmeti";
+    default: return model + " · istekteki model adı";
   }
 }

@@ -702,7 +702,7 @@ async function callAgent(
   const packet = opts.ctx.evidence;
   if (!packet) throw Error("Belge kapsamı hazırlanamadı.");
   const max = opts.ctx.preferences.testRun ? Math.min(opts.maxTokens || 4000, 900) : opts.maxTokens ?? 4000;
-  const result = await callEvidenceModel(modelInfo, agent.systemPrompt, opts.prompt, packet, max, opts.ctx.preferences.cacheEvidence, opts.jsonMode);
+  const result = await callEvidenceModel(modelInfo, agent.systemPrompt, opts.prompt, packet, max, opts.ctx.preferences.cacheEvidence, opts.jsonMode, opts.ctx.preferences.testRun);
   return { ...result, rawResponse: { ...result.rawResponse, sourceDelivery: {
     ...result.rawResponse.sourceDelivery, operation: opts.operation || agent.displayName,
   } } };

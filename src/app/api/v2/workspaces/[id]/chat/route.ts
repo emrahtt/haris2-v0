@@ -245,7 +245,7 @@ KURALLAR:
         cacheEvidence:ws.preferences.cacheEvidence,
         conversationHistory: historyForApi,
         maxTokens: ws.preferences.testRun ? 900 : 4000,
-        effort: modelInfo.supportsEffort ? "medium" : undefined,
+        testRun: ws.preferences.testRun,
       });
 
       const receipt = { ...result.rawResponse.sourceDelivery, activity };

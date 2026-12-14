@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "buildCommand": "node scripts/test-sonnet-effort.mjs && next build",
+  "buildCommand": "next build",
   "installCommand": "npm install --legacy-peer-deps",
   "regions": ["fra1"],
   "crons": [
